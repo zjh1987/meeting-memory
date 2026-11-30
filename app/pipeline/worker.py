@@ -10,7 +10,8 @@ from datetime import datetime, timedelta
 from app.config import Config
 from app.core import state
 from app.core.logging import log_event
-from app.pipeline import archive, minutes as minutes_pipeline, relations, transcribe
+from app.pipeline import (archive, minutes as minutes_pipeline, quality,
+                          relations, transcribe)
 from app.pipeline.minutes import MinutesValidationError
 from app.providers.errors import ProviderError
 from app.services import settings as settings_service
@@ -58,6 +59,29 @@ def _run_relations(cfg, conn, meeting):
                                 "relation_failed", str(exc)[:500])
 
 
+def _drop_short_meeting(cfg: Config, conn, meeting: dict, reason: str) -> None:
+    """无实质内容：不保留会议记录、逐字稿和音频，只写运行日志。"""
+    log_event("info", "skip_short", uid=meeting["uid"], detail=reason)
+    meeting_id = meeting["id"]
+    uid = meeting["uid"]
+    conn.execute("DELETE FROM relation WHERE meeting_id=? OR target_id=?",
+                 (meeting_id, meeting_id))
+    conn.execute("DELETE FROM action_item WHERE meeting_id=?", (meeting_id,))
+    conn.execute("DELETE FROM meeting WHERE id=?", (meeting_id,))
+    for base in (cfg.ready_dir, cfg.archive_dir, cfg.inbox_dir):
+        for path in base.glob(f"{uid}__*"):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                traceback.print_exc()
+    try:
+        shutil.rmtree(archive.day_dir(cfg, meeting["recorded_at"]) / uid,
+                      ignore_errors=True)
+        archive.refresh_indices(cfg)
+    except Exception:
+        traceback.print_exc()
+
+
 def _process(cfg: Config, conn, meeting: dict) -> None:
     stage = state.resume_stage(meeting["transcript"], meeting["minutes"])
     log_event("info", "stage", uid=meeting["uid"], stage=stage)
@@ -70,6 +94,10 @@ def _process(cfg: Config, conn, meeting: dict) -> None:
         started = time.perf_counter()
         segments = transcribe.run(cfg, meeting, asr_options,
                                   asr_options["max_duration_min"])
+        skipped, reason = quality.analyze(segments or [])
+        if skipped:
+            _drop_short_meeting(cfg, conn, meeting, reason)
+            return
         asr_seconds = round(time.perf_counter() - started, 2)
         audio_seconds = float(segments[-1]["end"]) if segments else 0.0
         meeting_repo.update_fields(
@@ -81,6 +109,10 @@ def _process(cfg: Config, conn, meeting: dict) -> None:
         )
         meeting_repo.set_status(conn, meeting["id"], "minuting")
     elif stage == "minutes":
+        skipped, reason = quality.analyze(segments or [])
+        if skipped:
+            _drop_short_meeting(cfg, conn, meeting, reason)
+            return
         meeting_repo.set_status(conn, meeting["id"], "minuting")
 
     if stage in {"transcribe", "minutes"}:

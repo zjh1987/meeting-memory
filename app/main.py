@@ -57,7 +57,8 @@ def create_app(cfg: Config | None = None, start_threads: bool = True) -> FastAPI
         if path in {"/login", "/reset-help", "/healthz"} \
                 or path.startswith("/static/") \
                 or path.startswith("/downloads/") \
-                or path == "/api/app/android/latest":
+                or path in {"/api/app/android/latest",
+                            "/api/app/windows/latest"}:
             return await call_next(request)
         claims = read_token(cfg.cookie_secret,
                             request.cookies.get(COOKIE_NAME))

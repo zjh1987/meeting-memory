@@ -70,11 +70,12 @@ cd android
 
 ## Windows 录音端
 
-[`desktop/`](desktop/) 提供一个轻量单文件 exe：登录后一键开始、暂停、结束录音，结束后自动上传并跟踪纪要生成状态。只包含登录与录音界面，支持外接拾音器选择、系统托盘、断网待上传重试和崩溃录音修复。
+[`desktop/`](desktop/) 提供一个轻量单文件 exe：登录后一键开始、暂停、结束录音，结束后自动上传并跟踪纪要生成状态。只包含登录与录音界面，支持外接拾音器选择、系统托盘、断网待上传重试和崩溃录音修复；启动时会自动检查服务器上的新版本，确认后下载校验并重启替换。
 
 - 源码与构建说明：[desktop/README.md](desktop/README.md)
 - 构建：`cd desktop && .\build.ps1`
-- 产物：`desktop\dist\MeetingMemoryRecorder-v1.1.0.exe`
+- 产物：`desktop\dist\MeetingMemoryRecorder-v1.2.0.exe`
+- 发布更新：管理员后台“客户端更新”页上传新版 exe，旧版客户端下次启动自动提示升级
 
 ## 技术栈
 

@@ -79,12 +79,20 @@ public class StatusPollWorker extends Worker {
         LocalStore store = LocalStore.get(context);
         LocalRecording item = store.get(localId);
         if (item == null || LocalRecording.DONE.equals(item.state)
-                || LocalRecording.FAILED.equals(item.state)) {
+                || LocalRecording.FAILED.equals(item.state)
+                || LocalRecording.SKIPPED.equals(item.state)) {
             return Result.success();
         }
         try (Response response = ApiClient.get(context)
                 .getSync("/api/meetings/" + uid + "/status")) {
             if (response.code() == 401) {
+                return Result.success();
+            }
+            if (response.code() == 404) {
+                // 服务端已判定内容过短并删除记录，不再重试轮询。
+                store.setServerState(localId, LocalRecording.SKIPPED,
+                        "录音内容过短，已忽略（未生成纪要）", uid);
+                Notifications.recordingSkipped(context, localId, item.title);
                 return Result.success();
             }
             if (!response.isSuccessful()) {

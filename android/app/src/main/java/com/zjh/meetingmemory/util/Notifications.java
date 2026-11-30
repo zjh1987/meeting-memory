@@ -141,6 +141,17 @@ public final class Notifications {
         notify(context, 1200, builder.build());
     }
 
+    public static void recordingSkipped(Context context, long localId, String title) {
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context,
+                CHANNEL_DONE)
+                .setSmallIcon(R.drawable.ic_info)
+                .setContentTitle("内容过短已忽略")
+                .setContentText(title + " · 未生成会议纪要")
+                .setContentIntent(openMain(context, "record"))
+                .setAutoCancel(true);
+        notify(context, notificationId(localId), builder.build());
+    }
+
     public static void meetingReady(Context context, String title, String uid) {
         PendingIntent content = PendingIntent.getActivity(context, 1300,
                 MeetingDetailActivity.intent(context, uid, title),

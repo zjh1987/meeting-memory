@@ -60,7 +60,8 @@ public class RecordingAdapter extends RecyclerView.Adapter<RecordingAdapter.Hold
             meta.append(" · ").append(Formats.size(item.sizeBytes));
         }
         if ((LocalRecording.FAILED.equals(item.state)
-                || LocalRecording.AUTH.equals(item.state))
+                || LocalRecording.AUTH.equals(item.state)
+                || LocalRecording.SKIPPED.equals(item.state))
                 && item.error != null && !item.error.isEmpty()) {
             meta.append("\n").append(item.error);
         }

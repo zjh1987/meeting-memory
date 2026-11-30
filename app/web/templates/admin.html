@@ -10,13 +10,13 @@
 </div>
 
 <div class="segmented" id="tabs">
-  <button data-tab="llm" class="active" data-tip="配置大模型地址、模型名与密钥">大模型</button>
+  <button data-tab="llm" class="active" data-tip="保存多套大模型配置，一键切换当前使用">大模型</button>
   <button data-tab="asr" data-tip="查看本地语音模型状态与效率">语音识别</button>
   <button data-tab="hotwords" data-tip="维护专有名词与项目名，提高识别准确率">热词</button>
   <button data-tab="templates" data-tip="自定义纪要展示模块与提示词">纪要模板</button>
   <button data-tab="relations" data-tip="按时间范围与关键词匹配历史会议，不调用大模型">跨会议关联</button>
   <button data-tab="projects" data-tip="新建、重命名、归集与删除项目">项目</button>
-  <button data-tab="app" data-tip="上传 Android 安装包，App 内自动升级">App 更新</button>
+  <button data-tab="app" data-tip="发布 Android 与 Windows 客户端更新">客户端更新</button>
   <button data-tab="meetings" data-tip="结案、重生成、删除与重建归档">会议管理</button>
   <button data-tab="users" data-tip="管理员账号、密码与成员权限">权限</button>
 </div>
@@ -24,8 +24,23 @@
 <!-- 大模型 -->
 <div class="card tab-panel" id="panel-llm" style="margin-top:16px">
   <h2 class="section-title">大模型调用设置</h2>
-  <p class="muted" style="margin-top:-6px">支持任何 OpenAI 兼容接口，例如 DeepSeek、vLLM、Ollama、Xinference。</p>
+  <p class="muted" style="margin-top:-6px">保存多套在线或本地 OpenAI 兼容配置，切换时直接选用，无需重复填写地址与密钥。</p>
+  <table style="margin-bottom:20px">
+    <thead>
+      <tr>
+        <th>配置</th><th>提供方</th><th>模型</th><th>Base URL</th>
+        <th>密钥</th><th>状态</th><th style="text-align:right">操作</th>
+      </tr>
+    </thead>
+    <tbody id="llm-profiles"></tbody>
+  </table>
+
+  <h3 id="llm-form-title" style="font-size:16px;margin:0 0 12px">新增配置</h3>
   <div class="grid2">
+    <div class="field">
+      <label>配置名称</label>
+      <input id="llm-name" placeholder="例如：DeepSeek 在线 / 本地 Qwen">
+    </div>
     <div class="field">
       <label>提供方</label>
       <select id="llm-provider">
@@ -47,17 +62,20 @@
       <input id="llm-temperature" type="number" step="0.1" min="0" max="2" value="0.1">
       <div class="hint">纪要场景建议 0.1 到 0.3。</div>
     </div>
-  </div>
-  <div class="field">
-    <label>API Key</label>
-    <input id="llm-api-key" type="password" autocomplete="new-password"
-           placeholder="留空表示保持当前密钥不变">
-    <div class="hint" id="llm-key-hint">当前未配置密钥。</div>
+    <div class="field">
+      <label>API Key</label>
+      <input id="llm-api-key" type="password" autocomplete="new-password"
+             placeholder="留空表示保持当前密钥不变">
+      <div class="hint" id="llm-key-hint">当前未配置密钥。</div>
+    </div>
   </div>
   <div class="toolbar">
-    <button class="btn" id="llm-save" data-tip="保存并立即用于后续任务">保存设置</button>
-    <button class="btn ghost" id="llm-test" data-tip="发起一次真实的小请求验证连通性">测试连接</button>
-    <button class="btn ghost" id="llm-clear" data-tip="清空已保存的 API Key">清除 Key</button>
+    <button class="btn" id="llm-save" data-tip="保存这套配置，后续任务使用所选配置">保存配置</button>
+    <button class="btn ghost" id="llm-test" data-tip="对已保存的配置发起一次真实小请求">测试连接</button>
+    <button class="btn ghost" id="llm-new" data-tip="清空表单，新增一套配置">新建配置</button>
+    <label class="muted" style="display:flex;align-items:center;gap:6px">
+      <input type="checkbox" id="llm-activate" style="width:auto"> 保存后设为当前使用
+    </label>
     <span id="llm-status" class="muted"></span>
   </div>
 </div>
@@ -289,6 +307,32 @@
     <button class="btn" id="app-upload" data-tip="上传后立即成为最新版本">上传并发布</button>
     <span id="app-status" class="muted"></span>
   </div>
+
+  <h2 class="section-title" style="margin-top:30px">Windows 录音端更新</h2>
+  <p class="muted" style="margin-top:-6px">
+    上传新版 exe 后，已安装旧版的 Windows 录音端启动时会自动检查并提示升级，
+    下载完成后自动重启替换，无需手动覆盖。
+  </p>
+  <div class="notice" id="win-current">正在读取当前发布信息…</div>
+  <div class="grid2" style="margin-top:16px">
+    <div class="field">
+      <label>版本名称（x.y.z，必须大于旧版）</label>
+      <input id="win-name" placeholder="例如：1.2.1">
+    </div>
+    <div class="field">
+      <label>exe 文件</label>
+      <input type="file" id="win-file" accept=".exe,application/octet-stream">
+    </div>
+  </div>
+  <div class="field">
+    <label>更新说明</label>
+    <textarea id="win-notes" style="min-height:80px"
+              placeholder="例如：增加自动更新，启动时自动检查新版本"></textarea>
+  </div>
+  <div class="toolbar">
+    <button class="btn" id="win-upload" data-tip="上传后旧版录音端下次启动会收到升级提示">上传并发布</button>
+    <span id="win-status" class="muted"></span>
+  </div>
 </div>
 
 <!-- 会议管理 -->
@@ -418,17 +462,66 @@ function setStatus(id, text, isError = false) {
   node.className = isError ? "error" : "ok";
 }
 
+let llmProfiles = [];
+let llmEditingId = null;
+let llmFormReady = false;
+
+function resetLlmForm() {
+  llmEditingId = null;
+  $("llm-name").value = "";
+  $("llm-provider").value = "openai";
+  $("llm-model").value = "";
+  $("llm-base-url").value = "";
+  $("llm-temperature").value = "0.1";
+  $("llm-api-key").value = "";
+  $("llm-activate").checked = llmProfiles.length === 0;
+  $("llm-key-hint").textContent = "本地无鉴权模型可留空。";
+  $("llm-form-title").textContent = "新增配置";
+}
+
+function fillLlmForm(profile) {
+  llmEditingId = profile.id;
+  $("llm-name").value = profile.name || "";
+  $("llm-provider").value = profile.provider || "openai";
+  $("llm-model").value = profile.model || "";
+  $("llm-base-url").value = profile.base_url || "";
+  $("llm-temperature").value = profile.temperature ?? 0.1;
+  $("llm-api-key").value = "";
+  $("llm-activate").checked = !!profile.active;
+  $("llm-key-hint").textContent = profile.has_key
+    ? "当前密钥：" + profile.masked_key + "（留空保持不变）"
+    : "当前未配置密钥。";
+  $("llm-form-title").textContent = "编辑配置：" + profile.name;
+  window.scrollTo({top: 0, behavior: "smooth"});
+}
+
+function renderLlmProfiles(items) {
+  llmProfiles = items || [];
+  $("llm-profiles").innerHTML = llmProfiles.map(p => `
+    <tr>
+      <td><strong>${esc(p.name)}</strong></td>
+      <td class="muted">${p.provider === "mock" ? "Mock" : "OpenAI 兼容"}</td>
+      <td>${esc(p.model || "-")}</td>
+      <td class="muted" style="word-break:break-all">${esc(p.base_url || "-")}</td>
+      <td class="muted">${p.has_key ? esc(p.masked_key) : "未配置"}</td>
+      <td>${p.active ? '<span class="chip done">使用中</span>' : '<span class="chip">未启用</span>'}</td>
+      <td style="text-align:right;white-space:nowrap">
+        ${p.active ? "" : `<button class="btn ghost small" data-llm-use="${p.id}">使用</button>`}
+        <button class="btn ghost small" data-llm-edit="${p.id}">编辑</button>
+        <button class="btn danger small" data-llm-delete="${p.id}">删除</button>
+      </td>
+    </tr>`).join("") || '<tr><td colspan="7" class="muted">暂无配置，请在下方新增。</td></tr>';
+}
+
 async function loadSettings() {
   const data = await api("/api/admin/settings");
-  const llm = data.llm;
-  $("llm-provider").value = llm.provider;
-  $("llm-model").value = llm.model || "";
-  $("llm-base-url").value = llm.base_url || "";
-  $("llm-temperature").value = llm.temperature ?? 0.1;
-  $("llm-api-key").value = "";
-  $("llm-key-hint").textContent = llm.has_key
-    ? "当前密钥：" + llm.masked_key + "（留空保持不变）"
-    : "当前未配置密钥。";
+  renderLlmProfiles(data.llm_profiles);
+  if (!llmFormReady) {
+    resetLlmForm();
+    llmFormReady = true;
+  } else if (llmEditingId && !llmProfiles.some(p => p.id === llmEditingId)) {
+    resetLlmForm();
+  }
 
   const asr = data.asr;
   $("asr-backend").value = asr.backend;
@@ -461,43 +554,70 @@ async function loadSettings() {
   renderTemplates(data.templates);
 }
 
-$("llm-save").addEventListener("click", async () => {
+$("llm-profiles").addEventListener("click", async (event) => {
+  const use = event.target.closest("button[data-llm-use]");
+  const edit = event.target.closest("button[data-llm-edit]");
+  const remove = event.target.closest("button[data-llm-delete]");
   try {
-    await api("/api/admin/llm", {method: "POST", body: JSON.stringify({
-      provider: $("llm-provider").value,
-      model: $("llm-model").value.trim(),
-      base_url: $("llm-base-url").value.trim(),
-      temperature: Number($("llm-temperature").value),
-      api_key: $("llm-api-key").value
-    })});
-    setStatus("llm-status", "已保存，后续任务立即生效");
+    if (use) {
+      const data = await api("/api/admin/llm/active", {
+        method: "POST", body: JSON.stringify({id: Number(use.dataset.llmUse)})
+      });
+      setStatus("llm-status", `已切换到「${data.profile.name}」，后续任务立即生效`);
+      await loadSettings();
+    }
+    if (edit) {
+      const profile = llmProfiles.find(p => p.id === Number(edit.dataset.llmEdit));
+      if (profile) fillLlmForm(profile);
+    }
+    if (remove) {
+      const profile = llmProfiles.find(p => p.id === Number(remove.dataset.llmDelete));
+      if (!confirm(`确定删除配置「${profile ? profile.name : remove.dataset.llmDelete}」？`)) return;
+      await api("/api/admin/llm/profiles/" + remove.dataset.llmDelete,
+                {method: "DELETE"});
+      setStatus("llm-status", "配置已删除");
+      await loadSettings();
+    }
+  } catch (err) { setStatus("llm-status", err.message, true); }
+});
+
+$("llm-save").addEventListener("click", async () => {
+  const payload = {
+    name: $("llm-name").value.trim(),
+    provider: $("llm-provider").value,
+    model: $("llm-model").value.trim(),
+    base_url: $("llm-base-url").value.trim(),
+    temperature: Number($("llm-temperature").value),
+    api_key: $("llm-api-key").value,
+    activate: $("llm-activate").checked
+  };
+  if (llmEditingId) payload.id = llmEditingId;
+  try {
+    const data = await api("/api/admin/llm/profiles",
+                           {method: "POST", body: JSON.stringify(payload)});
+    setStatus("llm-status", data.profile.active
+      ? `已保存并切换到「${data.profile.name}」`
+      : `已保存「${data.profile.name}」`);
     await loadSettings();
+    resetLlmForm();
   } catch (err) { setStatus("llm-status", err.message, true); }
 });
 
 $("llm-test").addEventListener("click", async () => {
-  setStatus("llm-status", "正在测试…");
+  setStatus("llm-status", "正在测试已保存配置…");
   try {
-    const result = await api("/api/admin/test-llm", {method: "POST"});
+    const payload = llmEditingId ? {profile_id: llmEditingId} : {};
+    const result = await api("/api/admin/test-llm",
+                             {method: "POST", body: JSON.stringify(payload)});
     setStatus("llm-status", result.ok
       ? `连接成功，模型 ${result.model}，耗时 ${result.latency_ms} ms`
       : "连接失败：" + result.error, !result.ok);
   } catch (err) { setStatus("llm-status", err.message, true); }
 });
 
-$("llm-clear").addEventListener("click", async () => {
-  if (!confirm("确定清除已保存的 API Key？")) return;
-  try {
-    const data = await api("/api/admin/llm", {method: "POST", body: JSON.stringify({
-      provider: $("llm-provider").value,
-      model: $("llm-model").value.trim(),
-      base_url: $("llm-base-url").value.trim(),
-      temperature: Number($("llm-temperature").value),
-      clear_key: true
-    })});
-    setStatus("llm-status", "已清除 API Key");
-    await loadSettings();
-  } catch (err) { setStatus("llm-status", err.message, true); }
+$("llm-new").addEventListener("click", () => {
+  resetLlmForm();
+  $("llm-status").textContent = "";
 });
 
 $("asr-save").addEventListener("click", async () => {
@@ -1076,11 +1196,62 @@ $("app-upload").addEventListener("click", async () => {
   } catch (err) { setStatus("app-status", err.message, true); }
 });
 
+async function loadWindowsRelease() {
+  try {
+    const info = await api("/api/app/windows/latest");
+    if (info.available) {
+      const size = (info.size / 1024 / 1024).toFixed(1);
+      $("win-current").innerHTML =
+        `当前发布：<strong>v${esc(info.version_name)}</strong>` +
+        `（${size} MB）` +
+        (info.notes ? `<br>${esc(info.notes)}` : "");
+      if (!$("win-name").value) {
+        $("win-name").value = info.version_name;
+      }
+    } else {
+      $("win-current").textContent =
+        "尚未上传 Windows 录音端。上传后旧版客户端启动时会收到升级提示。";
+    }
+  } catch (_) {
+    $("win-current").textContent = "无法读取当前发布信息。";
+  }
+}
+
+$("win-upload").addEventListener("click", async () => {
+  const file = $("win-file").files[0];
+  if (!file) {
+    setStatus("win-status", "请先选择 exe 文件", true);
+    return;
+  }
+  const name = $("win-name").value.trim();
+  if (!/^\d+\.\d+\.\d+$/.test(name)) {
+    setStatus("win-status", "版本名称必须是 x.y.z 格式，例如 1.2.0", true);
+    return;
+  }
+  const form = new FormData();
+  form.append("file", file);
+  form.append("version_name", name);
+  form.append("notes", $("win-notes").value.trim());
+  setStatus("win-status", "正在上传…");
+  try {
+    const resp = await fetch("/api/admin/app-windows", {method: "POST", body: form});
+    let data = {};
+    try { data = await resp.json(); } catch (_) {}
+    if (!resp.ok) {
+      throw new Error((data.error && data.error.message) || ("上传失败 " + resp.status));
+    }
+    setStatus("win-status", `已发布 v${data.release.version_name}，旧版录音端下次启动会提示升级`);
+    $("win-file").value = "";
+    await loadWindowsRelease();
+  } catch (err) { setStatus("win-status", err.message, true); }
+});
+
 loadSettings().catch(err => setStatus("llm-status", err.message, true));
 Promise.all([
   loadProjects().catch(() => {}),
   loadUsers().catch(err => setStatus("user-status", err.message, true))
 ]).then(() => loadMeetings().catch(() => {}));
 loadAppRelease();
+loadWindowsRelease();
 </script>
 {% endblock %}

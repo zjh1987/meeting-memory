@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 import customtkinter as ctk
 from PIL import Image
 
+import updater
 from api import ApiClient, ApiError
 from config import (AppConfig, clear_session, load_config, load_session,
                     logs_dir, recordings_dir, save_config, save_session)
@@ -222,6 +223,8 @@ class RecorderApp:
         self.tray = None
         self.mini: MiniRecorder | None = None
         self._tray_notified = False
+        self.update_checking = False
+        self.update_downloading = False
 
         self.root.title(APP_TITLE)
         self.root.configure(fg_color=BG)
@@ -235,6 +238,7 @@ class RecorderApp:
         self.root.after(100, self._drain_ui)
         self.root.after(200, self._tick)
         self.root.after(300, self._startup)
+        self.root.after(1500, self._auto_check_update)
         self.root.after(30000, self._auto_retry_tick)
         self._show_login()
         self.scan_pending()
@@ -538,6 +542,143 @@ class RecorderApp:
             "muted": MUTED, "error": DANGER, "ok": GREEN, "warn": ORANGE,
         }.get(kind, MUTED))
 
+    # ---------- 自动更新 ----------
+
+    def _auto_check_update(self) -> None:
+        if self.closing or self.update_checking or self.update_downloading:
+            return
+        server = self.server_var.get().strip() or self.config.server
+        if not server:
+            return
+        self.update_checking = True
+        threading.Thread(target=self._check_update_worker,
+                         args=(server, self.config.trust_self_signed, False),
+                         daemon=True).start()
+
+    def _manual_check_update(self) -> None:
+        if self.closing or self.update_checking or self.update_downloading:
+            return
+        server = self.server_var.get().strip() or self.config.server
+        if not server:
+            messagebox.showinfo(APP_TITLE, "请先填写服务器地址", parent=self.root)
+            return
+        self.update_checking = True
+        threading.Thread(target=self._check_update_worker,
+                         args=(server, self.trust_var.get(), True),
+                         daemon=True).start()
+
+    def _check_update_worker(self, server: str, trust: bool,
+                             manual: bool) -> None:
+        try:
+            info = updater.check_for_update(server, trust)
+            error = ""
+        except Exception as exc:
+            logging.info("check update failed: %s", exc)
+            info, error = None, str(exc)
+        self.post(self._on_update_checked, info, error, manual)
+
+    def _on_update_checked(self, info, error: str, manual: bool) -> None:
+        self.update_checking = False
+        if self.closing:
+            return
+        if error:
+            if manual:
+                messagebox.showerror(APP_TITLE, "检查更新失败：" + error,
+                                     parent=self.root)
+            return
+        if info is None:
+            if manual:
+                messagebox.showinfo(
+                    APP_TITLE,
+                    f"当前已是最新版本 v{updater.current_version()}",
+                    parent=self.root)
+            return
+        if not updater.supported():
+            if manual:
+                messagebox.showinfo(
+                    APP_TITLE,
+                    f"发现新版本 v{info.version}。\n\n"
+                    "源码运行模式不支持自动替换，请使用打包后的 exe。",
+                    parent=self.root)
+            return
+        if self.recorder.active:
+            if manual:
+                messagebox.showwarning(APP_TITLE, "正在录音，请结束录音后再更新",
+                                       parent=self.root)
+            return
+        if self.uploading:
+            if manual:
+                messagebox.showwarning(APP_TITLE, "正在上传录音，请稍后再更新",
+                                       parent=self.root)
+            return
+        text = (f"发现新版本 v{info.version}\n"
+                f"当前版本：v{updater.current_version()}")
+        if info.notes.strip():
+            text += "\n\n更新说明：\n" + info.notes.strip()[:800]
+        text += "\n\n是否立即下载并更新？"
+        if not messagebox.askyesno(APP_TITLE, text, parent=self.root):
+            return
+        self.update_downloading = True
+        self._set_main_status(f"正在下载更新 v{info.version}…")
+        self.upload_bar.set(0)
+        server = self.server_var.get().strip() or self.config.server
+        threading.Thread(target=self._download_update_worker,
+                         args=(server, self.trust_var.get(), info),
+                         daemon=True).start()
+
+    def _download_update_worker(self, server: str, trust: bool, info) -> None:
+        try:
+            path = updater.download_update(
+                server, info,
+                lambda percent: self.post(self._on_update_progress, percent),
+                trust)
+        except Exception as exc:
+            logging.exception("download update failed")
+            self.post(self._on_update_failed, str(exc))
+            return
+        self.post(self._on_update_downloaded, path, info)
+
+    def _on_update_progress(self, percent: int) -> None:
+        if self.closing:
+            return
+        self.upload_bar.set(min(max(percent, 0), 100) / 100)
+        self._set_main_status(f"正在下载更新：{percent}%")
+
+    def _on_update_failed(self, message: str) -> None:
+        self.update_downloading = False
+        self.upload_bar.set(0)
+        self._set_main_status("更新下载失败：" + message, "error")
+        messagebox.showerror(APP_TITLE, "更新下载失败：" + message,
+                             parent=self.root)
+
+    def _on_update_downloaded(self, path: Path, info) -> None:
+        self.update_downloading = False
+        self.upload_bar.set(0)
+        if self.recorder.active or self.uploading:
+            Path(path).unlink(missing_ok=True)
+            self._set_main_status(
+                "更新已下载，但当前正在录音或上传，请稍后重新检查更新", "warn")
+            return
+        if not messagebox.askyesno(
+                APP_TITLE,
+                f"新版本 v{info.version} 已下载并校验完成。\n\n"
+                "应用将关闭并重启以完成更新，是否继续？",
+                parent=self.root):
+            Path(path).unlink(missing_ok=True)
+            self._set_main_status("已取消本次更新")
+            return
+        try:
+            updater.apply_update(Path(path))
+        except Exception as exc:
+            logging.exception("apply update failed")
+            self._set_main_status("更新安装失败：" + str(exc), "error")
+            messagebox.showerror(
+                APP_TITLE,
+                "更新安装失败：" + str(exc) + "\n\n可手动下载新版本替换。",
+                parent=self.root)
+            return
+        self._shutdown_app()
+
     # ---------- 登录与会话 ----------
 
     def _startup(self) -> None:
@@ -782,6 +923,10 @@ class RecorderApp:
             self._show_login()
             return
         if self.recorder.active:
+            return
+        if self.update_downloading:
+            messagebox.showinfo(APP_TITLE, "正在下载更新，请稍候再开始录音。",
+                                parent=self.root)
             return
         project = self.project_var.get().strip()
         if not project:
@@ -1103,6 +1248,12 @@ class RecorderApp:
             try:
                 data = self.api.status(uid)
             except ApiError as exc:
+                if exc.status == 404:
+                    self.post(self._set_main_status,
+                              "录音内容过短，已忽略（未生成纪要）", "warn")
+                    self.post(self._notify, "内容过短已忽略",
+                              "会议记忆录音端")
+                    return
                 self.post(self._set_main_status,
                           "查询处理状态失败：" + exc.message, "warn")
                 return
@@ -1166,6 +1317,8 @@ class RecorderApp:
                 pystray.MenuItem("结束并上传",
                                  lambda: self.post(self._tray_stop)),
                 pystray.Menu.SEPARATOR,
+                pystray.MenuItem("检查更新",
+                                 lambda: self.post(self._manual_check_update)),
                 pystray.MenuItem("退出", lambda: self.post(self.request_quit)),
             )
             self.tray = pystray.Icon(
@@ -1262,6 +1415,9 @@ class RecorderApp:
                     parent=self.root):
                 return
             self._stop_recording(upload=False)
+        self._shutdown_app()
+
+    def _shutdown_app(self) -> None:
         self._save_settings()
         self.closing = True
         if self.mini is not None:

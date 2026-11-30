@@ -36,15 +36,200 @@ def _put(conn, key: str, value: str) -> None:
     )
 
 
+def _profile_dict(row) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "provider": row["provider"],
+        "base_url": row["base_url"],
+        "model": row["model"],
+        "api_key": row["api_key"],
+        "temperature": float(row["temperature"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def ensure_llm_profiles(cfg: Config, conn) -> None:
+    """首次升级时把旧的单套配置迁移为一条“默认配置”。"""
+    rows = conn.execute("SELECT * FROM llm_profile ORDER BY id").fetchall()
+    raw = _raw(conn)
+    active_id = raw.get("llm.active_profile", "")
+    if rows:
+        if not any(str(row["id"]) == active_id for row in rows):
+            _put(conn, "llm.active_profile", str(rows[0]["id"]))
+        if raw.get("llm.profiles_initialized") != "1":
+            _put(conn, "llm.profiles_initialized", "1")
+        return
+    if raw.get("llm.profiles_initialized") == "1":
+        return
+    # 首次迁移加写锁重查一次，避免工作线程与后台页面同时初始化出两条默认配置。
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if (conn.execute("SELECT 1 FROM llm_profile LIMIT 1").fetchone()
+                or _raw(conn).get("llm.profiles_initialized") == "1"):
+            conn.execute("COMMIT")
+            return
+        provider = raw.get("llm.provider", cfg.llm_provider)
+        base_url = raw.get("llm.base_url", cfg.llm_base_url)
+        model = raw.get("llm.model", cfg.llm_model)
+        api_key = raw.get("llm.api_key", cfg.llm_api_key)
+        temperature = float(raw.get("llm.temperature", "0.1"))
+        now = _now()
+        cur = conn.execute(
+            "INSERT INTO llm_profile (name, provider, base_url, model, api_key,"
+            " temperature, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("默认配置", provider, base_url, model, api_key, temperature, now, now),
+        )
+        _put(conn, "llm.active_profile", str(cur.lastrowid))
+        _put(conn, "llm.profiles_initialized", "1")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def _active_profile(conn):
+    raw = _raw(conn)
+    active_id = raw.get("llm.active_profile", "")
+    row = None
+    if active_id:
+        row = conn.execute("SELECT * FROM llm_profile WHERE id=?",
+                           (active_id,)).fetchone()
+    if row is None:
+        row = conn.execute("SELECT * FROM llm_profile ORDER BY id LIMIT 1"
+                           ).fetchone()
+        if row is not None:
+            _put(conn, "llm.active_profile", str(row["id"]))
+    return row
+
+
+def list_llm_profiles(cfg: Config, conn) -> list[dict]:
+    ensure_llm_profiles(cfg, conn)
+    active = _active_profile(conn)
+    active_id = active["id"] if active else None
+    rows = conn.execute("SELECT * FROM llm_profile ORDER BY id").fetchall()
+    return [{**_profile_dict(row), "active": row["id"] == active_id}
+            for row in rows]
+
+
 def llm_settings(cfg: Config, conn) -> dict:
+    ensure_llm_profiles(cfg, conn)
+    row = _active_profile(conn)
+    if row is not None:
+        data = _profile_dict(row)
+        data["profile_id"] = data.pop("id")
+        data["profile_name"] = data.pop("name")
+        return data
     raw = _raw(conn)
     return {
+        "profile_id": None,
+        "profile_name": "",
         "provider": raw.get("llm.provider", cfg.llm_provider),
         "base_url": raw.get("llm.base_url", cfg.llm_base_url),
         "api_key": raw.get("llm.api_key", cfg.llm_api_key),
         "model": raw.get("llm.model", cfg.llm_model),
         "temperature": float(raw.get("llm.temperature", "0.1")),
     }
+
+
+def get_llm_profile(cfg: Config, conn, profile_id: int) -> dict | None:
+    ensure_llm_profiles(cfg, conn)
+    row = conn.execute("SELECT * FROM llm_profile WHERE id=?",
+                       (profile_id,)).fetchone()
+    return _profile_dict(row) if row else None
+
+
+def save_llm_profile(conn, cfg: Config, data: dict) -> dict:
+    ensure_llm_profiles(cfg, conn)
+    profile_id = data.get("id")
+    row = None
+    if profile_id not in (None, "", 0, "0"):
+        try:
+            profile_id = int(profile_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("配置编号不正确") from exc
+        row = conn.execute("SELECT * FROM llm_profile WHERE id=?",
+                           (profile_id,)).fetchone()
+        if row is None:
+            raise ValueError("配置不存在")
+    name = str(data.get("name") or (row["name"] if row else "")).strip()
+    if not name:
+        raise ValueError("请填写配置名称")
+    provider = str(data.get("provider") or
+                   (row["provider"] if row else "openai")).strip()
+    if provider not in {"openai", "mock"}:
+        raise ValueError("LLM 提供方只支持 openai / mock")
+    base_url = str(data.get("base_url", row["base_url"] if row else "")
+                   ).strip().rstrip("/")
+    model = str(data.get("model", row["model"] if row else "")).strip()
+    try:
+        temperature = float(data.get("temperature",
+                                     row["temperature"] if row else 0.1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("temperature 必须是数字") from exc
+    if not 0 <= temperature <= 2:
+        raise ValueError("temperature 必须在 0 到 2 之间")
+    if provider == "openai":
+        if not base_url.startswith(("http://", "https://")):
+            raise ValueError("Base URL 必须以 http:// 或 https:// 开头")
+        if not model:
+            raise ValueError("必须填写模型名称")
+    if data.get("clear_key"):
+        api_key = ""
+    else:
+        new_key = str(data.get("api_key") or "").strip()
+        api_key = new_key or (row["api_key"] if row else "")
+    now = _now()
+    if row is None:
+        cur = conn.execute(
+            "INSERT INTO llm_profile (name, provider, base_url, model,"
+            " api_key, temperature, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (name, provider, base_url, model, api_key, temperature, now, now),
+        )
+        profile_id = int(cur.lastrowid)
+    else:
+        conn.execute(
+            "UPDATE llm_profile SET name=?, provider=?, base_url=?, model=?,"
+            " api_key=?, temperature=?, updated_at=? WHERE id=?",
+            (name, provider, base_url, model, api_key, temperature, now,
+             profile_id),
+        )
+    active = _raw(conn).get("llm.active_profile", "")
+    if data.get("activate") or not active:
+        _put(conn, "llm.active_profile", str(profile_id))
+    saved = conn.execute("SELECT * FROM llm_profile WHERE id=?",
+                         (profile_id,)).fetchone()
+    return {**_profile_dict(saved),
+            "active": _raw(conn).get("llm.active_profile") == str(profile_id)}
+
+
+def set_active_llm(conn, cfg: Config, profile_id: int) -> dict:
+    ensure_llm_profiles(cfg, conn)
+    row = conn.execute("SELECT * FROM llm_profile WHERE id=?",
+                       (profile_id,)).fetchone()
+    if row is None:
+        raise ValueError("配置不存在")
+    _put(conn, "llm.active_profile", str(profile_id))
+    return {**_profile_dict(row), "active": True}
+
+
+def delete_llm_profile(conn, profile_id: int) -> None:
+    row = conn.execute("SELECT id FROM llm_profile WHERE id=?",
+                       (profile_id,)).fetchone()
+    if row is None:
+        raise ValueError("配置不存在")
+    conn.execute("DELETE FROM llm_profile WHERE id=?", (profile_id,))
+    active = _raw(conn).get("llm.active_profile", "")
+    if active == str(profile_id):
+        first = conn.execute("SELECT id FROM llm_profile ORDER BY id LIMIT 1"
+                             ).fetchone()
+        if first is not None:
+            _put(conn, "llm.active_profile", str(first["id"]))
+        else:
+            conn.execute("DELETE FROM app_setting WHERE key=?",
+                         ("llm.active_profile",))
 
 
 def asr_settings(cfg: Config, conn) -> dict:
@@ -83,7 +268,33 @@ def save_llm(conn, data: dict) -> dict:
     _put(conn, "llm.model", model)
     _put(conn, "llm.api_key", api_key)
     _put(conn, "llm.temperature", str(temperature))
+    # 旧接口保存时同步当前配置，避免新旧两套数据不一致。
+    rows = conn.execute("SELECT * FROM llm_profile ORDER BY id").fetchall()
+    if rows:
+        active = _active_profile(conn)
+        target = active or rows[0]
+        conn.execute(
+            "UPDATE llm_profile SET provider=?, base_url=?, model=?,"
+            " api_key=?, temperature=?, updated_at=? WHERE id=?",
+            (provider, base_url, model, api_key, temperature, _now(),
+             target["id"]),
+        )
+        if active is None:
+            _put(conn, "llm.active_profile", str(target["id"]))
+    else:
+        now = _now()
+        cur = conn.execute(
+            "INSERT INTO llm_profile (name, provider, base_url, model,"
+            " api_key, temperature, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            ("默认配置", provider, base_url, model, api_key, temperature,
+             now, now),
+        )
+        _put(conn, "llm.active_profile", str(cur.lastrowid))
+        _put(conn, "llm.profiles_initialized", "1")
     return {"provider": provider, "base_url": base_url, "model": model}
+
+
 def save_asr(conn, data: dict) -> dict:
     backend = str(data.get("backend", "funasr")).strip()
     if backend not in {"funasr", "mock"}:

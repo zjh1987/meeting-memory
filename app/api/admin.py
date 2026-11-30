@@ -91,12 +91,23 @@ def _metrics(conn) -> dict:
     }
 
 
+def _masked_llm(profile: dict) -> dict:
+    data = {key: value for key, value in profile.items() if key != "api_key"}
+    data.update({
+        "api_key": "",
+        "has_key": bool(profile.get("api_key")),
+        "masked_key": mask_key(profile.get("api_key", "")),
+    })
+    return data
+
+
 @router.get("/settings")
 def get_settings(request: Request):
     cfg = request.app.state.cfg
     conn = db.connect(cfg.db_path)
     try:
         llm = settings_service.llm_settings(cfg, conn)
+        profiles = settings_service.list_llm_profiles(cfg, conn)
         asr = settings_service.asr_settings(cfg, conn)
         templates = settings_service.list_templates(conn)
         relations = settings_service.relation_settings(conn)
@@ -104,8 +115,9 @@ def get_settings(request: Request):
     finally:
         conn.close()
     return {
-        "llm": {**llm, "api_key": "", "has_key": bool(llm["api_key"]),
-                "masked_key": mask_key(llm["api_key"])},
+        "llm": _masked_llm(llm),
+        "llm_profiles": [_masked_llm(item) for item in profiles],
+        "llm_active_id": llm.get("profile_id"),
         "asr": {**asr,
                 "models": model_status(Path(asr["model_dir"])),
                 "gpu": gpu_info(),
@@ -114,6 +126,50 @@ def get_settings(request: Request):
         "templates": templates,
         "relations": relations,
     }
+
+
+@router.post("/llm/profiles")
+def save_llm_profile(request: Request, payload: dict = Body(...)):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        saved = settings_service.save_llm_profile(conn, cfg, payload)
+    except ValueError as exc:
+        raise ApiError(400, "invalid_llm_profile", str(exc)) from exc
+    finally:
+        conn.close()
+    return {"ok": True, "profile": _masked_llm(saved)}
+
+
+@router.delete("/llm/profiles/{profile_id}")
+def delete_llm_profile(profile_id: int, request: Request):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        settings_service.delete_llm_profile(conn, profile_id)
+    except ValueError as exc:
+        raise ApiError(404, "not_found", str(exc)) from exc
+    finally:
+        conn.close()
+    return {"ok": True}
+
+
+@router.post("/llm/active")
+def activate_llm(request: Request, payload: dict = Body(...)):
+    cfg = request.app.state.cfg
+    try:
+        profile_id = int(payload.get("id"))
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "invalid_llm_profile", "请选择配置") from exc
+    conn = db.connect(cfg.db_path)
+    try:
+        saved = settings_service.set_active_llm(conn, cfg, profile_id)
+    except ValueError as exc:
+        raise ApiError(404, "not_found", str(exc)) from exc
+    finally:
+        conn.close()
+    return {"ok": True, "model": saved["model"],
+            "profile": _masked_llm(saved)}
 
 
 @router.post("/llm")
@@ -164,11 +220,21 @@ def save_relations(request: Request, payload: dict = Body(...)):
 
 
 @router.post("/test-llm")
-def test_llm(request: Request):
+def test_llm(request: Request, payload: dict | None = Body(default=None)):
     cfg = request.app.state.cfg
     conn = db.connect(cfg.db_path)
     try:
-        options = settings_service.llm_settings(cfg, conn)
+        profile_id = (payload or {}).get("profile_id")
+        if profile_id not in (None, "", 0, "0"):
+            try:
+                profile_id = int(profile_id)
+            except (TypeError, ValueError) as exc:
+                raise ApiError(400, "invalid_llm_profile", "配置编号不正确") from exc
+            options = settings_service.get_llm_profile(cfg, conn, profile_id)
+            if options is None:
+                raise ApiError(404, "not_found", "配置不存在")
+        else:
+            options = settings_service.llm_settings(cfg, conn)
     finally:
         conn.close()
     provider = build_llm(cfg, options)
@@ -414,6 +480,20 @@ async def upload_app_apk(request: Request, file: UploadFile = File(...),
             request.app.state.cfg, file, version_code, version_name, notes)
     except ValueError as exc:
         raise ApiError(400, "invalid_apk", str(exc)) from exc
+    finally:
+        await file.close()
+    return {"ok": True, "release": release}
+
+
+@router.post("/app-windows")
+async def upload_app_windows(request: Request, file: UploadFile = File(...),
+                             version_name: str = Form(...),
+                             notes: str = Form("")):
+    try:
+        release = await app_update.save_windows_release(
+            request.app.state.cfg, file, version_name, notes)
+    except ValueError as exc:
+        raise ApiError(400, "invalid_exe", str(exc)) from exc
     finally:
         await file.close()
     return {"ok": True, "release": release}

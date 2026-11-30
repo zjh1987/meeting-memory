@@ -61,6 +61,56 @@ def test_process_once_returns_false_when_empty(cfg):
     assert worker.process_once(cfg) is False
 
 
+def test_short_transcript_discards_meeting(cfg, monkeypatch):
+    mid = _pending(cfg)
+    monkeypatch.setattr(
+        "app.pipeline.transcribe.run",
+        lambda *args, **kwargs: [
+            {"idx": 0, "start": 0.0, "end": 2.0, "speaker": "S1",
+             "text": "嗯嗯，好的，谢谢。"},
+        ],
+    )
+    assert worker.process_once(cfg) is True
+    conn = db.connect(cfg.db_path)
+    try:
+        assert meeting_repo.get_by_id(conn, mid) is None
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM action_item WHERE meeting_id=?",
+            (mid,)).fetchone()["n"] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM relation"
+            " WHERE meeting_id=? OR target_id=?", (mid, mid)
+        ).fetchone()["n"] == 0
+    finally:
+        conn.close()
+    assert not (cfg.ready_dir / "u1__测试会.m4a").exists()
+    assert not (cfg.archive_dir / "u1__测试会.m4a").exists()
+
+
+def test_existing_short_transcript_is_discarded(cfg, monkeypatch):
+    mid = _pending(cfg)
+    conn = db.connect(cfg.db_path)
+    try:
+        meeting_repo.update_fields(
+            conn, mid, transcript=json.dumps(
+                [{"idx": 0, "speaker": "S1", "text": "好的"}],
+                ensure_ascii=False))
+    finally:
+        conn.close()
+
+    def should_not_run(*args, **kwargs):
+        raise AssertionError("已有短逐字稿时不应重新转写")
+
+    monkeypatch.setattr("app.pipeline.transcribe.run", should_not_run)
+    assert worker.process_once(cfg) is True
+    conn = db.connect(cfg.db_path)
+    try:
+        assert meeting_repo.get_by_id(conn, mid) is None
+    finally:
+        conn.close()
+    assert not (cfg.ready_dir / "u1__测试会.m4a").exists()
+
+
 def test_transient_error_is_requeued(cfg, monkeypatch):
     mid = _pending(cfg)
 

@@ -863,6 +863,12 @@ public class RecordFragment extends Fragment {
             for (LocalRecording item : targets) {
                 try (Response response = ApiClient.get(appContext)
                         .getSync("/api/meetings/" + item.serverUid + "/status")) {
+                    if (response.code() == 404) {
+                        store.setServerState(item.id, LocalRecording.SKIPPED,
+                                "录音内容过短，已忽略（未生成纪要）", item.serverUid);
+                        changed = true;
+                        continue;
+                    }
                     if (!response.isSuccessful()) {
                         continue;
                     }
@@ -906,7 +912,9 @@ public class RecordFragment extends Fragment {
     }
 
     private void handleItemClick(LocalRecording item) {
-        if (item.hasServerUid()) {
+        if (LocalRecording.SKIPPED.equals(item.state)) {
+            snack("该录音内容过短，服务器已忽略，不生成会议纪要");
+        } else if (item.hasServerUid()) {
             openMeeting(item);
         } else if (LocalRecording.READY.equals(item.state)
                 || LocalRecording.FAILED.equals(item.state)
@@ -928,12 +936,13 @@ public class RecordFragment extends Fragment {
         menu.getMenu().add(0, playId, 0,
                 playingId == item.id ? getString(R.string.action_stop_play)
                         : getString(R.string.action_play));
-        if (item.hasServerUid()) {
+        if (item.hasServerUid() && !LocalRecording.SKIPPED.equals(item.state)) {
             menu.getMenu().add(0, openId, 1, getString(R.string.action_open));
         }
         if (!LocalRecording.DONE.equals(item.state)
                 && !LocalRecording.UPLOADED.equals(item.state)
-                && !LocalRecording.PROCESSING.equals(item.state)) {
+                && !LocalRecording.PROCESSING.equals(item.state)
+                && !LocalRecording.SKIPPED.equals(item.state)) {
             menu.getMenu().add(0, uploadId, 2,
                     LocalRecording.READY.equals(item.state)
                             ? getString(R.string.action_upload) : getString(R.string.retry));

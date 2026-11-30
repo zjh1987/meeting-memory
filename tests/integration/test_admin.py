@@ -32,6 +32,9 @@ def test_admin_settings_and_secrets(cfg):
     assert "sk-secret-123456" not in json.dumps(data)
     assert data["llm"]["masked_key"].startswith("sk-")
     assert {m["key"] for m in data["asr"]["models"]} == {"asr", "vad", "punc", "spk"}
+    page = client.get("/admin")
+    assert page.status_code == 200
+    assert 'id="llm-profiles"' in page.text
 
 
 def test_admin_hotwords_and_templates(cfg):
@@ -231,6 +234,93 @@ def test_admin_can_change_meeting_owner(cfg):
     assert member.get("/m/m-owner").status_code == 404
 
 
+def _create_llm_profile(client, name, model, base_url, api_key="", activate=False):
+    resp = client.post("/api/admin/llm/profiles", json={
+        "name": name, "provider": "openai", "base_url": base_url,
+        "model": model, "api_key": api_key, "temperature": 0.2,
+        "activate": activate})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["profile"]
+
+
+def test_llm_profiles_crud_and_switch(cfg):
+    client = _client(cfg)
+    initial = client.get("/api/admin/settings").json()
+    assert len(initial["llm_profiles"]) == 1
+    assert initial["llm_active_id"] == initial["llm_profiles"][0]["id"]
+
+    deepseek = _create_llm_profile(
+        client, "DeepSeek 在线", "deepseek-chat",
+        "https://api.deepseek.com/v1", "sk-deepseek-1234567890", activate=True)
+    local = _create_llm_profile(
+        client, "本地 Qwen", "qwen2.5-32b-instruct",
+        "http://127.0.0.1:8000/v1")
+    assert deepseek["active"] is True
+    assert deepseek["has_key"] is True
+    assert deepseek["api_key"] == ""
+    assert "sk-deepseek-1234567890" not in json.dumps(deepseek)
+
+    data = client.get("/api/admin/settings").json()
+    assert data["llm_active_id"] == deepseek["id"]
+    assert data["llm"]["model"] == "deepseek-chat"
+    assert data["llm"]["profile_name"] == "DeepSeek 在线"
+    assert [p["name"] for p in data["llm_profiles"]][-2:] == [
+        "DeepSeek 在线", "本地 Qwen"]
+    assert "sk-deepseek-1234567890" not in json.dumps(data)
+
+    # 编辑时 API Key 留空表示保持原密钥
+    edited = client.post("/api/admin/llm/profiles", json={
+        "id": deepseek["id"], "name": "DeepSeek V3", "provider": "openai",
+        "base_url": "https://api.deepseek.com/v1", "model": "deepseek-reasoner",
+        "api_key": "", "temperature": 0.3}).json()["profile"]
+    assert edited["name"] == "DeepSeek V3"
+    assert edited["has_key"] is True
+    assert edited["active"] is True
+
+    switched = client.post("/api/admin/llm/active",
+                           json={"id": local["id"]}).json()
+    assert switched["profile"]["active"] is True
+    data = client.get("/api/admin/settings").json()
+    assert data["llm_active_id"] == local["id"]
+    assert data["llm"]["model"] == "qwen2.5-32b-instruct"
+
+    # 删除当前使用配置后自动回退到剩余配置
+    assert client.delete(
+        f"/api/admin/llm/profiles/{local['id']}").status_code == 200
+    data = client.get("/api/admin/settings").json()
+    assert all(p["id"] != local["id"] for p in data["llm_profiles"])
+    assert data["llm_active_id"] == initial["llm_active_id"]
+
+    assert client.delete(
+        "/api/admin/llm/profiles/99999").status_code == 404
+    assert client.post("/api/admin/llm/profiles", json={
+        "name": "坏配置", "provider": "openai",
+        "base_url": "api.example.com", "model": "x"}).status_code == 400
+    assert client.post("/api/admin/llm/profiles", json={
+        "name": "", "provider": "mock"}).status_code == 400
+    assert client.post("/api/admin/test-llm",
+                       json={"profile_id": 99999}).status_code == 404
+
+
+def test_llm_profile_can_be_created_after_deleting_all(cfg):
+    client = _client(cfg)
+    data = client.get("/api/admin/settings").json()
+    for profile in data["llm_profiles"]:
+        assert client.delete(
+            f"/api/admin/llm/profiles/{profile['id']}").status_code == 200
+    data = client.get("/api/admin/settings").json()
+    assert data["llm_profiles"] == []
+    assert data["llm_active_id"] is None
+
+    created = _create_llm_profile(
+        client, "Ollama 本地", "qwen2.5:7b",
+        "http://host.docker.internal:11434/v1")
+    assert created["active"] is True
+    data = client.get("/api/admin/settings").json()
+    assert len(data["llm_profiles"]) == 1
+    assert data["llm_active_id"] == created["id"]
+
+
 def test_app_release_upload_and_public_download(cfg):
     client = _client(cfg)
     resp = client.post(
@@ -250,6 +340,42 @@ def test_app_release_upload_and_public_download(cfg):
 
     anonymous = TestClient(create_app(cfg, start_threads=False))
     assert anonymous.get("/api/app/android/latest").status_code == 200
+
+
+def test_windows_release_upload_and_public_download(cfg):
+    client = _client(cfg)
+    assert client.get("/api/app/windows/latest").json() == {"available": False}
+
+    resp = client.post(
+        "/api/admin/app-windows",
+        files={"file": ("MeetingMemoryRecorder.exe", b"fake-exe", "application/octet-stream")},
+        data={"version_name": "1.2.0", "notes": "增加自动更新"})
+    assert resp.status_code == 200, resp.text
+    release = resp.json()["release"]
+    assert release["version_name"] == "1.2.0"
+    assert release["file"] == "MeetingMemoryRecorder-v1.2.0.exe"
+
+    info = client.get("/api/app/windows/latest").json()
+    assert info["available"] is True
+    assert info["version_name"] == "1.2.0"
+    assert info["url"].endswith("MeetingMemoryRecorder-v1.2.0.exe")
+    download = client.get(info["url"])
+    assert download.status_code == 200
+    assert download.content == b"fake-exe"
+
+    anonymous = TestClient(create_app(cfg, start_threads=False))
+    assert anonymous.get("/api/app/windows/latest").status_code == 200
+
+    bad = client.post(
+        "/api/admin/app-windows",
+        files={"file": ("x.exe", b"x", "application/octet-stream")},
+        data={"version_name": "1.2"})
+    assert bad.status_code == 400
+    empty = client.post(
+        "/api/admin/app-windows",
+        files={"file": ("x.exe", b"", "application/octet-stream")},
+        data={"version_name": "1.2.1"})
+    assert empty.status_code == 400
 
 
 def test_static_archive_is_served_inside_app(cfg):

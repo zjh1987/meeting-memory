@@ -100,7 +100,8 @@ public class UploadWorker extends Worker {
         }
         if (LocalRecording.DONE.equals(item.state)
                 || LocalRecording.UPLOADED.equals(item.state)
-                || LocalRecording.PROCESSING.equals(item.state)) {
+                || LocalRecording.PROCESSING.equals(item.state)
+                || LocalRecording.SKIPPED.equals(item.state)) {
             return Result.success();
         }
         if (!prefs.isConfigured()) {
