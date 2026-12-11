@@ -215,7 +215,7 @@
   <p class="muted" style="margin-top:-6px">
     基础模式只在本机按关键词与相似度匹配历史议题和未闭环待办，不产生大模型费用；
     智能模式会额外调用一次大模型，分析历史待办/待定事项在本次会议中是否已处理、
-    有推进或仍未落实，并给出直观结论。
+    有推进或仍未落实，并给出直观结论。自定义模式可以完全按管理员填写的要求分析。
   </p>
   <div class="field">
     <label>分析方式</label>
@@ -224,9 +224,19 @@
       <option value="basic">基础关联（本地规则，无大模型费用）</option>
       <option value="tracking">待办闭环分析（大模型：待办/待定是否处理）</option>
       <option value="smart">综合分析（大模型：待办 + 决策 + 重复议题）</option>
+      <option value="custom">自定义分析（大模型，按下方要求）</option>
     </select>
     <div class="hint">
       切换后对下一场会议生效；已生成会议可在详情页点“重新分析关联”应用新模式。
+    </div>
+  </div>
+  <div class="field">
+    <label>大模型分析要求（可选）</label>
+    <textarea id="rel-analysis-prompt" style="min-height:100px"
+              placeholder="例如：只关注预算、交付相关的历史待办；按项目分组输出；对未处理事项说明原因和建议关注人。"></textarea>
+    <div class="hint">
+      tracking / smart 模式下作为补充要求；custom 模式下作为主要分析要求。
+      模型仍会按固定 JSON 结构输出，便于页面展示。
     </div>
   </div>
   <div class="grid2">
@@ -579,6 +589,7 @@ async function loadSettings() {
   $("rel-topic").value = rel.topic_threshold;
   $("rel-task").value = rel.task_threshold;
   $("rel-hint").value = rel.hint || "";
+  $("rel-analysis-prompt").value = rel.analysis_prompt || "";
 
   $("hotwords-text").value = data.hotwords.join("\n");
   renderTemplates(data.templates);
@@ -682,11 +693,13 @@ $("rel-save").addEventListener("click", async () => {
       max_previous: Number($("rel-max").value),
       topic_threshold: Number($("rel-topic").value),
       task_threshold: Number($("rel-task").value),
-      hint: $("rel-hint").value
+      hint: $("rel-hint").value,
+      analysis_prompt: $("rel-analysis-prompt").value
     })});
-    setStatus("rel-status", mode === "tracking" || mode === "smart"
-      ? "已保存，下一场会议生成纪要后会额外调用一次大模型分析"
-      : "已保存，下一场会议立即生效");
+    setStatus("rel-status",
+      mode === "tracking" || mode === "smart" || mode === "custom"
+        ? "已保存，下一场会议生成纪要后会额外调用一次大模型分析"
+        : "已保存，下一场会议立即生效");
     await loadSettings();
   } catch (err) { setStatus("rel-status", err.message, true); }
 });

@@ -197,6 +197,15 @@ def test_relation_settings_roundtrip(cfg):
     assert off.json()["settings"]["mode"] == "off"
     assert off.json()["settings"]["enabled"] is False
 
+    custom = client.post("/api/admin/relations", json={
+        "enabled": True, "mode": "custom", "window_days": 90,
+        "max_previous": 6, "topic_threshold": 0.55,
+        "task_threshold": 0.45, "hint": "",
+        "analysis_prompt": "只关注预算与交付相关的历史待办"})
+    assert custom.status_code == 200
+    assert custom.json()["settings"]["mode"] == "custom"
+    assert custom.json()["settings"]["analysis_prompt"].startswith("只关注预算")
+
     bad = client.post("/api/admin/relations", json={"window_days": 5000})
     assert bad.status_code == 400
 

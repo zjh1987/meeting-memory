@@ -64,7 +64,16 @@ def build_context(conn, meeting: dict, user: dict | None = None) -> dict:
         except (TypeError, ValueError):
             analysis = None
     if analysis:
-        for item in analysis.get("items") or []:
+        items = analysis.get("items") or []
+        if user and user.get("role") != "admin":
+            # 展示时再次兜底过滤，避免历史分析结果引用其他账号的会议。
+            allowed = {row["uid"] for row in conn.execute(
+                "SELECT uid FROM meeting WHERE owner_id=?",
+                (user["id"],)).fetchall()}
+            items = [item for item in items
+                     if item.get("source_uid") in allowed]
+            analysis["items"] = items
+        for item in items:
             label, css = ANALYSIS_STATUS.get(
                 str(item.get("status") or ""), ("待确认", "processing"))
             item["status_label"] = label

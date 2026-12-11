@@ -322,7 +322,7 @@ def save_asr(conn, data: dict) -> dict:
     return {"backend": backend, "device": device}
 
 
-RELATION_MODES = {"off", "basic", "tracking", "smart"}
+RELATION_MODES = {"off", "basic", "tracking", "smart", "custom"}
 
 
 def relation_settings(conn) -> dict:
@@ -342,6 +342,7 @@ def relation_settings(conn) -> dict:
         "topic_threshold": float(raw.get("relations.topic_threshold", "0.6")),
         "task_threshold": float(raw.get("relations.task_threshold", "0.5")),
         "hint": raw.get("relations.hint", ""),
+        "analysis_prompt": raw.get("relations.analysis_prompt", ""),
     }
 
 
@@ -369,6 +370,9 @@ def save_relations(conn, data: dict) -> dict:
     hint = str(data.get("hint", "")).strip()
     if len(hint) > 2000:
         raise ValueError("关联提示词不能超过 2000 个字符")
+    analysis_prompt = str(data.get("analysis_prompt", "")).strip()
+    if len(analysis_prompt) > 3000:
+        raise ValueError("大模型分析要求不能超过 3000 个字符")
     _put(conn, "relations.enabled", "1" if enabled else "0")
     _put(conn, "relations.mode", mode)
     _put(conn, "relations.window_days", str(window_days))
@@ -376,6 +380,7 @@ def save_relations(conn, data: dict) -> dict:
     _put(conn, "relations.topic_threshold", str(topic_threshold))
     _put(conn, "relations.task_threshold", str(task_threshold))
     _put(conn, "relations.hint", hint)
+    _put(conn, "relations.analysis_prompt", analysis_prompt)
     return relation_settings(conn)
 
 

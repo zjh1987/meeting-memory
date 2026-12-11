@@ -19,7 +19,7 @@ MAX_PREVIOUS = 10
 WINDOW_DAYS = 180
 MAX_RESULTS = 12
 SCAN_LIMIT = 60
-MODES = {"off", "basic", "tracking", "smart"}
+MODES = {"off", "basic", "tracking", "smart", "custom"}
 MAX_ANALYSIS_ITEMS = 20
 MAX_PREVIOUS_ITEMS = 40
 
@@ -31,8 +31,10 @@ ANALYSIS_SYSTEM_PROMPT = """你是跨会议事项跟踪助手，服务于企事�
 2. 每条分析必须能对应到给定数据；evidence 尽量引用本次会议或历史纪要中的原句。
 3. 历史待办/待定事项在本次会议中没有被提及或推进时，状态为 unhandled（未处理）。
 4. 本次会议明确完成或解决的历史事项，状态为 done；有推进但未完成的为 in_progress。
-5. 本次会议新产生的事项，来源为本次会议，状态为 new（待办/新增）或 pending（待决策）。
-6. 只有综合分析模式才输出议题重复（repeated）；待办闭环模式只分析 action 和 open_issue。
+5. 本次会议新产生的待办、待定或待决策事项只作为判断依据，不要输出为 items；
+   items 只保留能追溯到历史事项的条目，且 source_ref 必须填写对应的历史 ref。
+6. 只有综合分析或自定义模式才可输出议题重复（repeated）；待办闭环模式只分析
+   action 和 open_issue。
 7. 输出严格 JSON，不要解释。
 
 输出格式：
@@ -125,6 +127,18 @@ def _load_previous(conn, previous: dict) -> tuple[dict, list[dict]]:
     return minutes, open_items
 
 
+def scoped_options(conn, meeting: dict, options: dict | None) -> dict:
+    """普通成员只能关联自己账号下的会议；管理员不受限制。"""
+    result = dict(options or {})
+    owner_id = meeting.get("owner_id")
+    if owner_id:
+        row = conn.execute("SELECT role FROM app_user WHERE id=?",
+                           (owner_id,)).fetchone()
+        if row is None or row["role"] != "admin":
+            result["owner_id"] = owner_id
+    return result
+
+
 def _select_candidates(conn, meeting: dict, minutes: dict, options: dict,
                        max_previous: int, window_days: int,
                        groups: list[list[str]]
@@ -167,7 +181,7 @@ def _bounds(options: dict) -> tuple[int, int, float, float]:
 
 def build_relations(conn, meeting: dict, minutes: dict,
                     options: dict | None = None) -> list[dict]:
-    options = options or {}
+    options = scoped_options(conn, meeting, options)
     if options.get("enabled") is False or options.get("mode") == "off":
         return []
     max_previous, window_days, topic_threshold, task_threshold = _bounds(options)
@@ -248,7 +262,7 @@ def _previous_items(meeting: dict, minutes: dict, open_items: list[dict],
             "quote": str(issue.get("quote") or ""),
         })
     topics: list[dict] = []
-    if mode == "smart":
+    if mode in {"smart", "custom"}:
         for index, topic in enumerate(minutes.get("topics") or []):
             title = str(topic.get("title") or "").strip()
             if title:
@@ -280,6 +294,9 @@ def _clean_analysis(data: dict, mode: str, refs: dict[str, dict]) -> dict:
         if mode == "tracking" and (kind == "topic" or status == "repeated"):
             continue
         source = refs.get(str(raw.get("source_ref") or ""))
+        # 只保留能追溯到历史会议的条目；本次新增事项不在跨会议区重复罗列。
+        if source is None or status == "new":
+            continue
         items.append({
             "kind": kind,
             "status": status,
@@ -303,10 +320,11 @@ def _clean_analysis(data: dict, mode: str, refs: dict[str, dict]) -> dict:
 def build_analysis(cfg: Config, conn, meeting: dict, minutes: dict,
                    options: dict | None = None,
                    llm_settings: dict | None = None) -> dict | None:
-    """调用大模型分析历史待办/待定的落实状态；仅 tracking/smart 模式。"""
-    options = options or {}
+    """调用大模型分析历史待办/待定的落实状态；仅智能模式。"""
+    options = scoped_options(conn, meeting, options)
     mode = str(options.get("mode") or "basic")
-    if options.get("enabled") is False or mode not in {"tracking", "smart"}:
+    if options.get("enabled") is False or mode not in {"tracking", "smart",
+                                                       "custom"}:
         return None
     max_previous, window_days, _, _ = _bounds(options)
     groups = parse_hint_groups(options.get("hint", ""))
@@ -365,18 +383,26 @@ def build_analysis(cfg: Config, conn, meeting: dict, minutes: dict,
         "actions": minutes.get("actions", []),
         "open_issues": minutes.get("open_issues", []),
     }
-    instruction = (
-        "只分析历史待办与待定事项在本次会议中的落实情况，以及本次新增的待办/待决策；"
-        "不要输出重复议题。"
-        if mode == "tracking" else
-        "分析历史待办与待定事项的落实情况，同时识别重复议题（kind=topic、"
-        "status=repeated），给出综合判断。")
+    custom = str(options.get("analysis_prompt") or "").strip()
+    if mode == "tracking":
+        instruction = ("只分析历史待办与待定事项在本次会议中的落实情况，"
+                       "不要输出本次新增事项和重复议题。")
+        if custom:
+            instruction += "\n管理员补充要求：" + custom
+    elif mode == "smart":
+        instruction = ("分析历史待办与待定事项的落实情况，同时识别重复议题"
+                       "（kind=topic、status=repeated），给出综合判断。")
+        if custom:
+            instruction += "\n管理员补充要求：" + custom
+    else:
+        instruction = custom or (
+            "分析历史待办、待定与议题的关联情况，给出综合判断。")
     payload = {
         "模式": mode,
         "要求": instruction,
         "本次会议": current,
         "历史待跟进事项": previous,
-        "历史议题": previous_topics if mode == "smart" else [],
+        "历史议题": previous_topics if mode in {"smart", "custom"} else [],
     }
     provider = build_llm(cfg, llm_settings)
     data = provider.complete_json(

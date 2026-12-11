@@ -3,6 +3,7 @@ import uuid
 
 from app.core import similarity
 from app.pipeline import relations
+from app.services import users as user_service
 from app.storage import action_repo, meeting_repo, project_repo
 
 
@@ -31,6 +32,61 @@ def _current(conn, pid, minutes):
         status="relating")
     meeting = meeting_repo.get_by_id(conn, mid)
     return relations.build_relations(conn, meeting, minutes)
+
+
+def test_analysis_drops_current_new_items(conn):
+    refs = {"prev:action:1": {"uid": "prev", "title": "上次会议",
+                              "recorded_at": "2026-11-20 10:00:00"}}
+    analysis = relations._clean_analysis({
+        "summary": "本次推进了历史待办",
+        "items": [
+            {"kind": "action", "status": "unhandled", "text": "整理清单",
+             "source_ref": "prev:action:1"},
+            {"kind": "action", "status": "new", "text": "本次新增待办",
+             "source_ref": ""},
+            {"kind": "open_issue", "status": "pending", "text": "来源不明",
+             "source_ref": "not-exists"},
+        ],
+    }, "smart", refs)
+    assert [item["text"] for item in analysis["items"]] == ["整理清单"]
+
+
+def test_relations_are_scoped_to_member_owner(conn):
+    pid = project_repo.ensure_project(conn, "项目A")
+    user_a = user_service.create_user(conn, {
+        "username": "member-a", "password": "member-pass",
+        "display_name": "成员A", "role": "member"})
+    user_b = user_service.create_user(conn, {
+        "username": "member-b", "password": "member-pass",
+        "display_name": "成员B", "role": "member"})
+    owner_a = meeting_repo.create(
+        conn, uid="prev-a", title="A 的会议", project_id=pid,
+        recorded_at="2026-11-19 10:00:00", audio_filename="a.m4a",
+        status="done", owner_id=user_a["id"])
+    meeting_repo.update_fields(
+        conn, owner_a,
+        minutes=json.dumps({"topics": [{"title": "进度"}],
+                            "actions": []}, ensure_ascii=False))
+    owner_b = meeting_repo.create(
+        conn, uid="prev-b", title="B 的会议", project_id=pid,
+        recorded_at="2026-11-19 11:00:00", audio_filename="b.m4a",
+        status="done", owner_id=user_b["id"])
+    meeting_repo.update_fields(
+        conn, owner_b,
+        minutes=json.dumps({"topics": [{"title": "进度"}],
+                            "actions": []}, ensure_ascii=False))
+    current = meeting_repo.create(
+        conn, uid="cur-a", title="A 的本次会议", project_id=pid,
+        recorded_at="2026-11-21 10:00:00", audio_filename="c.m4a",
+        status="relating", owner_id=user_a["id"])
+    meeting = meeting_repo.get_by_id(conn, current)
+    result = relations.build_relations(conn, meeting, {
+        "topics": [{"title": "进度", "points": []}],
+        "actions": [],
+    })
+    targets = {item["target_id"] for item in result}
+    assert owner_a in targets
+    assert owner_b not in targets
 
 
 def test_pending_carryover_is_reported(conn):
