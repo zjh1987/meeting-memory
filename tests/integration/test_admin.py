@@ -178,15 +178,24 @@ def test_regenerate_minutes_uses_selected_template(cfg):
 def test_relation_settings_roundtrip(cfg):
     client = _client(cfg)
     resp = client.post("/api/admin/relations", json={
-        "enabled": True, "window_days": 90, "max_previous": 6,
-        "topic_threshold": 0.55, "task_threshold": 0.45,
+        "enabled": True, "mode": "tracking", "window_days": 90,
+        "max_previous": 6, "topic_threshold": 0.55, "task_threshold": 0.45,
         "hint": "预算, 费用\n交付, 上线"})
     assert resp.status_code == 200
     saved = resp.json()["settings"]
     assert saved["window_days"] == 90
+    assert saved["mode"] == "tracking"
     assert saved["hint"].startswith("预算")
     settings = client.get("/api/admin/settings").json()
     assert settings["relations"]["max_previous"] == 6
+
+    off = client.post("/api/admin/relations", json={
+        "enabled": False, "mode": "off", "window_days": 90,
+        "max_previous": 6, "topic_threshold": 0.55,
+        "task_threshold": 0.45, "hint": ""})
+    assert off.status_code == 200
+    assert off.json()["settings"]["mode"] == "off"
+    assert off.json()["settings"]["enabled"] is False
 
     bad = client.post("/api/admin/relations", json={"window_days": 5000})
     assert bad.status_code == 400

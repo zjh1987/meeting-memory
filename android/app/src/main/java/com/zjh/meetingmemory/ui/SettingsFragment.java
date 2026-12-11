@@ -119,8 +119,20 @@ public class SettingsFragment extends Fragment {
         updatePermissionUi();
     }
 
+    private void updateServerText() {
+        StringBuilder text = new StringBuilder(prefs.baseUrl());
+        if (!prefs.fallbackBaseUrl().isEmpty()) {
+            text.append("\n外网：").append(prefs.fallbackBaseUrl());
+        }
+        String active = prefs.activeBaseUrl();
+        if (!active.isEmpty() && !active.equalsIgnoreCase(prefs.baseUrl())) {
+            text.append("\n当前线路：").append(active);
+        }
+        binding.tvServer.setText(text.toString());
+    }
+
     private void loadAccount() {
-        binding.tvServer.setText(prefs.baseUrl());
+        updateServerText();
         binding.tvAccount.setText("账号：" + (prefs.username().isEmpty()
                 ? "未登录" : prefs.username()));
         if (!prefs.isConfigured()) {
@@ -174,6 +186,7 @@ public class SettingsFragment extends Fragment {
 
     private void testConnection() {
         String base = AppPrefs.normalizeBase(prefs.baseUrl());
+        String fallback = AppPrefs.normalizeBase(prefs.fallbackBaseUrl());
         if (base.isEmpty()) {
             showTest("请先登录服务器", false, "");
             return;
@@ -184,12 +197,20 @@ public class SettingsFragment extends Fragment {
         executor.execute(() -> {
             ApiClient.TestResult result = ApiClient.testConnection(
                     requireContext().getApplicationContext(), base, trust);
+            String prefix = "";
+            if (!result.ok && !fallback.isEmpty()) {
+                result = ApiClient.testConnection(
+                        requireContext().getApplicationContext(), fallback, trust);
+                prefix = "内网不可用，已测试外网。\n";
+            }
+            final String head = prefix;
+            final ApiClient.TestResult checked = result;
             if (binding == null || getActivity() == null) {
                 return;
             }
             getActivity().runOnUiThread(() -> {
                 binding.btnTest.setEnabled(true);
-                showTest(result.message, result.ok, result.fingerprint);
+                showTest(head + checked.message, checked.ok, checked.fingerprint);
             });
         });
     }
@@ -310,7 +331,7 @@ public class SettingsFragment extends Fragment {
     public void onResume() {
         super.onResume();
         if (binding != null) {
-            binding.tvServer.setText(prefs.baseUrl());
+            updateServerText();
             binding.switchSelfSigned.setChecked(prefs.allowSelfSigned());
             loadAccount();
             updatePermissionUi();

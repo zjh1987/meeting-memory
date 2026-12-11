@@ -41,11 +41,17 @@ def friendly_network_error(error: Exception) -> str:
 
 
 class ApiClient:
-    def __init__(self, base_url: str, trust_self_signed: bool = False):
+    def __init__(self, base_url: str, trust_self_signed: bool = False,
+                 fallback_url: str = ""):
         self.base = normalize_base(base_url)
         if not self.base:
             raise ApiError("服务器地址不能为空")
+        self.fallback = normalize_base(fallback_url)
+        if self.fallback == self.base:
+            self.fallback = ""
+        self.active = self.base
         self.host = urlsplit(self.base).hostname or ""
+        self.fallback_host = urlsplit(self.fallback).hostname or ""
         self.session = requests.Session()
         self.session.verify = not trust_self_signed
         if trust_self_signed:
@@ -57,24 +63,68 @@ class ApiClient:
         except Exception:
             pass
 
+    @property
+    def active_base(self) -> str:
+        return self.active
+
+    def _alternate(self) -> str:
+        if self.active == self.base:
+            return self.fallback
+        return self.base
+
+    def _remember_cookie(self) -> None:
+        value = self.cookie()
+        if not value:
+            return
+        for host in {self.host, self.fallback_host}:
+            if host:
+                self.session.cookies.set("mm_session", value,
+                                         domain=host, path="/")
+
     def login(self, username: str, password: str) -> None:
-        try:
-            response = self.session.post(
-                self.base + "/login",
-                data={"username": username, "password": password},
-                timeout=(8, 20),
-                allow_redirects=False,
-            )
-        except requests.RequestException as exc:
-            raise ApiError(friendly_network_error(exc)) from exc
-        if response.status_code == 401:
-            raise ApiError("账号或密码不正确", 401)
-        if response.status_code == 429:
-            raise ApiError("登录尝试过于频繁，请稍后再试", 429)
-        if response.status_code >= 400:
-            raise ApiError(self._error_message(response), response.status_code)
-        if not self.session.cookies.get("mm_session"):
-            raise ApiError("登录失败：服务器没有返回会话")
+        candidates = [self.base]
+        if self.fallback and self.fallback != self.base:
+            candidates.append(self.fallback)
+        last_message = ""
+        for base in candidates:
+            try:
+                response = self.session.post(
+                    base + "/login",
+                    data={"username": username, "password": password},
+                    timeout=(8, 20),
+                    allow_redirects=False,
+                )
+            except requests.RequestException as exc:
+                last_message = friendly_network_error(exc)
+                continue
+            if response.status_code == 401:
+                raise ApiError("账号或密码不正确", 401)
+            if response.status_code == 429:
+                raise ApiError("登录尝试过于频繁，请稍后再试", 429)
+            if response.status_code >= 400:
+                last_message = self._error_message(response)
+                continue
+            if not self.session.cookies.get("mm_session"):
+                last_message = "登录失败：服务器没有返回会话"
+                continue
+            try:
+                probe = self.session.get(base + "/api/projects",
+                                         timeout=(8, 20))
+            except requests.RequestException as exc:
+                last_message = friendly_network_error(exc)
+                continue
+            if probe.status_code == 401:
+                self.session.cookies.clear()
+                last_message = "登录后校验失败，请重试"
+                continue
+            if probe.status_code >= 400:
+                self.session.cookies.clear()
+                last_message = f"服务器返回 {probe.status_code}"
+                continue
+            self.active = base
+            self._remember_cookie()
+            return
+        raise ApiError(last_message or "无法连接服务器")
 
     def me(self) -> dict:
         return self._get("/api/me")
@@ -88,21 +138,36 @@ class ApiClient:
     def status(self, uid: str) -> dict:
         return self._get(f"/api/meetings/{uid}/status")
 
+    def passage(self) -> dict:
+        return self._get("/api/speakers/passage")
+
     def upload(self, path: str, fields: dict,
                progress: Callable[[int], None] | None = None) -> dict:
-        total = os.path.getsize(path)
-        reader = _ProgressReader(path, total, progress)
+        def attempt() -> requests.Response:
+            total = os.path.getsize(path)
+            reader = _ProgressReader(path, total, progress)
+            try:
+                return self.session.post(
+                    self.active + "/api/meetings",
+                    data={key: str(value) for key, value in fields.items()},
+                    files={"file": (os.path.basename(path), reader,
+                                    "audio/wav")},
+                    timeout=(10, 7200),
+                )
+            finally:
+                reader.close()
+
         try:
-            response = self.session.post(
-                self.base + "/api/meetings",
-                data={key: str(value) for key, value in fields.items()},
-                files={"file": (os.path.basename(path), reader, "audio/wav")},
-                timeout=(10, 7200),
-            )
+            response = attempt()
         except requests.RequestException as exc:
-            raise ApiError(friendly_network_error(exc)) from exc
-        finally:
-            reader.close()
+            alternate = self._alternate()
+            if not alternate:
+                raise ApiError(friendly_network_error(exc)) from exc
+            self.active = alternate
+            try:
+                response = attempt()
+            except requests.RequestException as retry_exc:
+                raise ApiError(friendly_network_error(retry_exc)) from retry_exc
         if response.status_code == 401:
             raise ApiError("登录已过期，请重新登录", 401)
         if response.status_code >= 400:
@@ -115,21 +180,28 @@ class ApiClient:
             raise ApiError("上传失败：服务器没有返回会议编号")
         return data
 
-    def passage(self) -> dict:
-        return self._get("/api/speakers/passage")
-
     def upload_voiceprint(self, name: str, path: str) -> dict:
-        try:
+        def attempt() -> requests.Response:
             with open(path, "rb") as handle:
-                response = self.session.post(
-                    self.base + "/api/speakers",
+                return self.session.post(
+                    self.active + "/api/speakers",
                     data={"name": name},
                     files={"samples": (os.path.basename(path), handle,
                                        "audio/wav")},
                     timeout=(10, 300),
                 )
+
+        try:
+            response = attempt()
         except requests.RequestException as exc:
-            raise ApiError(friendly_network_error(exc)) from exc
+            alternate = self._alternate()
+            if not alternate:
+                raise ApiError(friendly_network_error(exc)) from exc
+            self.active = alternate
+            try:
+                response = attempt()
+            except requests.RequestException as retry_exc:
+                raise ApiError(friendly_network_error(retry_exc)) from retry_exc
         if response.status_code == 401:
             raise ApiError("登录已过期，请重新登录", 401)
         if response.status_code >= 400:
@@ -141,9 +213,17 @@ class ApiClient:
 
     def _get(self, path: str) -> dict:
         try:
-            response = self.session.get(self.base + path, timeout=(8, 30))
+            response = self.session.get(self.active + path, timeout=(8, 30))
         except requests.RequestException as exc:
-            raise ApiError(friendly_network_error(exc)) from exc
+            alternate = self._alternate()
+            if not alternate:
+                raise ApiError(friendly_network_error(exc)) from exc
+            self.active = alternate
+            try:
+                response = self.session.get(alternate + path,
+                                            timeout=(8, 30))
+            except requests.RequestException as retry_exc:
+                raise ApiError(friendly_network_error(retry_exc)) from retry_exc
         if response.status_code == 401:
             raise ApiError("登录已过期，请重新登录", 401)
         if response.status_code >= 400:
@@ -154,11 +234,21 @@ class ApiClient:
             raise ApiError("服务器返回了无法识别的内容") from exc
 
     def cookie(self) -> str:
-        return self.session.cookies.get("mm_session") or ""
+        try:
+            return self.session.cookies.get("mm_session") or ""
+        except requests.cookies.CookieConflictError:
+            for cookie in self.session.cookies:
+                if cookie.name == "mm_session":
+                    return cookie.value
+            return ""
 
     def set_cookie(self, value: str, host: str) -> None:
-        if value:
-            self.session.cookies.set("mm_session", value, domain=host, path="/")
+        if not value:
+            return
+        for domain in {self.host, self.fallback_host, host}:
+            if domain:
+                self.session.cookies.set("mm_session", value,
+                                         domain=domain, path="/")
 
     @staticmethod
     def _error_message(response: requests.Response) -> str:

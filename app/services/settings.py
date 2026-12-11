@@ -322,11 +322,21 @@ def save_asr(conn, data: dict) -> dict:
     return {"backend": backend, "device": device}
 
 
+RELATION_MODES = {"off", "basic", "tracking", "smart"}
+
+
 def relation_settings(conn) -> dict:
-    """跨会议关联配置：只影响本地规则匹配，不进入大模型 prompt。"""
+    """跨会议关联配置：模式决定本地规则、待办闭环或综合分析。"""
     raw = _raw(conn)
+    enabled = raw.get("relations.enabled", "1") not in {"0", "false", "False"}
+    mode = raw.get("relations.mode", "")
+    if mode not in RELATION_MODES:
+        mode = "basic" if enabled else "off"
+    if mode == "off":
+        enabled = False
     return {
-        "enabled": raw.get("relations.enabled", "1") not in {"0", "false", "False"},
+        "enabled": enabled,
+        "mode": mode,
         "window_days": int(raw.get("relations.window_days", "180")),
         "max_previous": int(raw.get("relations.max_previous", "10")),
         "topic_threshold": float(raw.get("relations.topic_threshold", "0.6")),
@@ -336,7 +346,12 @@ def relation_settings(conn) -> dict:
 
 
 def save_relations(conn, data: dict) -> dict:
-    enabled = 1 if data.get("enabled", True) else 0
+    mode = str(data.get("mode") or "").strip()
+    if mode not in RELATION_MODES:
+        mode = "basic" if data.get("enabled", True) else "off"
+    enabled = bool(data.get("enabled", True)) and mode != "off"
+    if not enabled:
+        mode = "off"
     try:
         window_days = int(data.get("window_days", 180))
         max_previous = int(data.get("max_previous", 10))
@@ -354,7 +369,8 @@ def save_relations(conn, data: dict) -> dict:
     hint = str(data.get("hint", "")).strip()
     if len(hint) > 2000:
         raise ValueError("关联提示词不能超过 2000 个字符")
-    _put(conn, "relations.enabled", str(enabled))
+    _put(conn, "relations.enabled", "1" if enabled else "0")
+    _put(conn, "relations.mode", mode)
     _put(conn, "relations.window_days", str(window_days))
     _put(conn, "relations.max_previous", str(max_previous))
     _put(conn, "relations.topic_threshold", str(topic_threshold))

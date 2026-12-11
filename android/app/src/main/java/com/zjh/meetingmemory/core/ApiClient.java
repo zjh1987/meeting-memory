@@ -55,6 +55,7 @@ public final class ApiClient {
         public boolean ok;
         public int code;
         public String message = "";
+        public String baseUrl = "";
     }
 
     private static volatile ApiClient instance;
@@ -86,7 +87,40 @@ public final class ApiClient {
     }
 
     public String baseUrl() {
-        return prefs.baseUrl();
+        return prefs.activeBaseUrl();
+    }
+
+    private Request retarget(Request request) {
+        String target = prefs.alternateBaseUrl();
+        if (target == null || target.isEmpty()) {
+            return null;
+        }
+        HttpUrl alternate = HttpUrl.parse(target);
+        if (alternate == null) {
+            return null;
+        }
+        HttpUrl original = request.url();
+        HttpUrl next = original.newBuilder()
+                .scheme(alternate.scheme())
+                .host(alternate.host())
+                .port(alternate.port())
+                .build();
+        synchronized (this) {
+            prefs.setActiveBaseUrl(target);
+        }
+        return request.newBuilder().url(next).build();
+    }
+
+    private Response executeWithFailover(Request request) throws IOException {
+        try {
+            return client.newCall(request).execute();
+        } catch (IOException first) {
+            Request retried = retarget(request);
+            if (retried == null) {
+                throw first;
+            }
+            return client.newCall(retried).execute();
+        }
     }
 
     public OkHttpClient http() {
@@ -117,7 +151,7 @@ public final class ApiClient {
                 .header("Accept", "application/json")
                 .get()
                 .build();
-        return client.newCall(request).execute();
+        return executeWithFailover(request);
     }
 
     public void postForm(String path, Map<String, String> fields, ApiCallback callback) {
@@ -135,9 +169,21 @@ public final class ApiClient {
     }
 
     private void enqueue(Request request, ApiCallback callback) {
+        enqueue(request, callback, true);
+    }
+
+    private void enqueue(Request request, ApiCallback callback,
+                         boolean allowFailover) {
         client.newCall(request).enqueue(new okhttp3.Callback() {
             @Override
             public void onFailure(@NonNull Call call, @NonNull IOException e) {
+                if (allowFailover) {
+                    Request retried = retarget(request);
+                    if (retried != null) {
+                        enqueue(retried, callback, false);
+                        return;
+                    }
+                }
                 callback.onFailure(e);
             }
 
@@ -172,7 +218,7 @@ public final class ApiClient {
             multipart.addFormDataPart("recorded_at", recordedAt);
         }
         Request request = new Request.Builder().url(url).post(multipart.build()).build();
-        return client.newCall(request).execute();
+        return executeWithFailover(request);
     }
 
     public Response uploadVoiceprint(File file, String name) throws IOException {
@@ -188,7 +234,7 @@ public final class ApiClient {
                 .addFormDataPart("samples", file.getName(), fileBody)
                 .build();
         Request request = new Request.Builder().url(url).post(body).build();
-        return client.newCall(request).execute();
+        return executeWithFailover(request);
     }
 
     public static TestResult testConnection(Context context, String baseUrl,
@@ -231,13 +277,20 @@ public final class ApiClient {
         return result;
     }
 
-    public static LoginResult login(Context context, String baseUrl, String username,
-                                    String password, boolean trustAll) {
+    public static LoginResult login(Context context, String baseUrl, String fallbackUrl,
+                                    String username, String password, boolean trustAll) {
         LoginResult result = new LoginResult();
-        String base = AppPrefs.normalizeBase(baseUrl);
-        HttpUrl loginUrl = HttpUrl.parse(base + "/login");
-        if (loginUrl == null) {
-            result.message = "地址格式不正确";
+        String primary = AppPrefs.normalizeBase(baseUrl);
+        String fallback = AppPrefs.normalizeBase(fallbackUrl);
+        java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
+        if (!primary.isEmpty()) {
+            candidates.add(primary);
+        }
+        if (!fallback.isEmpty()) {
+            candidates.add(fallback);
+        }
+        if (candidates.isEmpty()) {
+            result.message = "请填写服务器地址";
             return result;
         }
         AppPrefs prefs = new AppPrefs(context);
@@ -247,58 +300,69 @@ public final class ApiClient {
                 .add("username", username)
                 .add("password", password)
                 .build();
-        Request request = new Request.Builder().url(loginUrl).post(form).build();
-        try (Response response = loginClient.newCall(request).execute()) {
-            result.code = response.code();
-            String body = response.body() == null ? "" : response.body().string();
-            if (response.code() == 401) {
-                result.message = "账号或密码不正确";
-                return result;
+        String lastError = "";
+        for (String base : candidates) {
+            HttpUrl loginUrl = HttpUrl.parse(base + "/login");
+            if (loginUrl == null) {
+                lastError = "地址格式不正确";
+                continue;
             }
-            if (response.code() == 429) {
-                result.message = "登录尝试过于频繁，请稍后再试";
-                return result;
-            }
-            if (!response.isSuccessful()) {
-                result.message = errorMessage(body, "登录失败（HTTP " + response.code() + "）");
-                return result;
-            }
-            if (prefs.cookie().isEmpty()) {
-                result.message = "登录失败：服务器没有返回会话";
-                return result;
-            }
-            prefs.setBaseUrl(base);
-            prefs.setUsername(username);
-            prefs.setAllowSelfSigned(trustAll);
-
-            HttpUrl probeUrl = HttpUrl.parse(base + "/api/projects");
-            if (probeUrl == null) {
-                result.message = "地址格式不正确";
-                return result;
-            }
-            Request probe = new Request.Builder()
-                    .url(probeUrl)
-                    .header("Accept", "application/json")
-                    .get()
-                    .build();
-            try (Response check = loginClient.newCall(probe).execute()) {
-                if (check.code() == 401) {
-                    result.message = "登录后校验失败，请重试";
-                    prefs.clearCookie();
+            Request request = new Request.Builder().url(loginUrl).post(form).build();
+            try (Response response = loginClient.newCall(request).execute()) {
+                result.code = response.code();
+                String body = response.body() == null ? "" : response.body().string();
+                if (response.code() == 401) {
+                    result.message = "账号或密码不正确";
                     return result;
                 }
-                if (!check.isSuccessful()) {
-                    result.message = "服务器返回 " + check.code();
-                    prefs.clearCookie();
+                if (response.code() == 429) {
+                    result.message = "登录尝试过于频繁，请稍后再试";
                     return result;
                 }
+                if (!response.isSuccessful()) {
+                    lastError = errorMessage(body, "登录失败（HTTP " + response.code() + "）");
+                    continue;
+                }
+                if (prefs.cookie().isEmpty()) {
+                    lastError = "登录失败：服务器没有返回会话";
+                    continue;
+                }
+                HttpUrl probeUrl = HttpUrl.parse(base + "/api/projects");
+                if (probeUrl == null) {
+                    lastError = "地址格式不正确";
+                    continue;
+                }
+                Request probe = new Request.Builder()
+                        .url(probeUrl)
+                        .header("Accept", "application/json")
+                        .get()
+                        .build();
+                try (Response check = loginClient.newCall(probe).execute()) {
+                    if (check.code() == 401) {
+                        prefs.clearCookie();
+                        lastError = "登录后校验失败，请重试";
+                        continue;
+                    }
+                    if (!check.isSuccessful()) {
+                        prefs.clearCookie();
+                        lastError = "服务器返回 " + check.code();
+                        continue;
+                    }
+                }
+                prefs.setBaseUrl(primary.isEmpty() ? base : primary);
+                prefs.setFallbackBaseUrl(fallback);
+                prefs.setActiveBaseUrl(base);
+                prefs.setUsername(username);
+                prefs.setAllowSelfSigned(trustAll);
+                result.ok = true;
+                result.baseUrl = base;
+                return result;
+            } catch (Exception e) {
+                lastError = friendlyError(e);
             }
-            result.ok = true;
-            return result;
-        } catch (Exception e) {
-            result.message = friendlyError(e);
-            return result;
         }
+        result.message = lastError.isEmpty() ? "无法连接服务器" : lastError;
+        return result;
     }
 
     public static String errorMessage(String body, String fallback) {

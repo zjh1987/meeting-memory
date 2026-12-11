@@ -47,6 +47,58 @@ public class AppPrefs {
         prefs.edit().putString("base_url", normalizeBase(value)).apply();
     }
 
+    public String fallbackBaseUrl() {
+        String value = prefs.getString("fallback_base_url", "");
+        return value == null ? "" : value.trim();
+    }
+
+    public void setFallbackBaseUrl(String value) {
+        prefs.edit().putString("fallback_base_url", normalizeBase(value)).apply();
+    }
+
+    /** 当前生效的线路：优先内网，连不上时由 ApiClient 自动切到备用地址。 */
+    public String activeBaseUrl() {
+        String value = prefs.getString("active_base_url", "");
+        if (value == null || value.trim().isEmpty()) {
+            return baseUrl();
+        }
+        return value.trim();
+    }
+
+    public void setActiveBaseUrl(String value) {
+        prefs.edit().putString("active_base_url", normalizeBase(value)).apply();
+    }
+
+    public void resetActiveBase() {
+        prefs.edit().remove("active_base_url").apply();
+    }
+
+    /** 当前线路的另一条候选地址；没有配置备用地址时返回空串。 */
+    public String alternateBaseUrl() {
+        String active = activeBaseUrl();
+        String primary = baseUrl();
+        String fallback = fallbackBaseUrl();
+        if (active.equalsIgnoreCase(primary)) {
+            return fallback;
+        }
+        if (!fallback.isEmpty() && active.equalsIgnoreCase(fallback)) {
+            return primary;
+        }
+        return fallback.isEmpty() ? "" : fallback;
+    }
+
+    /** 已配置的全部服务器地址，用于同时写入 WebView Cookie。 */
+    public String[] baseUrls() {
+        java.util.LinkedHashSet<String> values = new java.util.LinkedHashSet<>();
+        for (String value : new String[]{baseUrl(), fallbackBaseUrl(),
+                activeBaseUrl()}) {
+            if (value != null && !value.isEmpty()) {
+                values.add(value);
+            }
+        }
+        return values.toArray(new String[0]);
+    }
+
     public static String normalizeBase(String raw) {
         String value = raw == null ? "" : raw.trim();
         if (value.isEmpty()) {
@@ -98,11 +150,7 @@ public class AppPrefs {
     }
 
     public boolean isConfigured() {
-        if (baseUrl().isEmpty() || cookie().isEmpty()) {
-            return false;
-        }
-        String host = host();
-        return !host.isEmpty() && host.equalsIgnoreCase(cookieHost());
+        return !baseUrl().isEmpty() && !cookie().isEmpty();
     }
 
     public boolean allowSelfSigned() {

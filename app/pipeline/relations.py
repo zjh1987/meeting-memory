@@ -8,7 +8,9 @@ import json
 import re
 from datetime import datetime, timedelta
 
+from app.config import Config
 from app.core import similarity
+from app.providers import build_llm
 from app.storage import action_repo, meeting_repo
 
 TASK_MATCH_THRESHOLD = 0.5
@@ -17,6 +19,35 @@ MAX_PREVIOUS = 10
 WINDOW_DAYS = 180
 MAX_RESULTS = 12
 SCAN_LIMIT = 60
+MODES = {"off", "basic", "tracking", "smart"}
+MAX_ANALYSIS_ITEMS = 20
+MAX_PREVIOUS_ITEMS = 40
+
+ANALYSIS_SYSTEM_PROMPT = """你是跨会议事项跟踪助手，服务于企事业单位管理层。
+你的任务是判断本次会议与历史会议中的待办、待定事项和议题之间的落实情况。
+
+必须遵守：
+1. 只使用给定的会议纪要数据，不得补充外部知识或猜测。
+2. 每条分析必须能对应到给定数据；evidence 尽量引用本次会议或历史纪要中的原句。
+3. 历史待办/待定事项在本次会议中没有被提及或推进时，状态为 unhandled（未处理）。
+4. 本次会议明确完成或解决的历史事项，状态为 done；有推进但未完成的为 in_progress。
+5. 本次会议新产生的事项，来源为本次会议，状态为 new（待办/新增）或 pending（待决策）。
+6. 只有综合分析模式才输出议题重复（repeated）；待办闭环模式只分析 action 和 open_issue。
+7. 输出严格 JSON，不要解释。
+
+输出格式：
+{"summary": "一句话总结本次会议对历史事项的推进情况",
+ "items": [
+   {"kind": "action|decision|open_issue|topic",
+    "status": "done|in_progress|unhandled|new|pending|repeated",
+    "text": "事项名称",
+    "owner": "负责人或空串",
+    "due": "截止时间或空串",
+    "source_ref": "历史事项的 ref；本次新增留空",
+    "evidence": "对应原句，可留空",
+    "note": "补充说明，可留空"}
+ ]}
+items 最多 20 条，按重要程度排序。"""
 
 _SPLIT = re.compile(r"[,，、;；/|]+")
 
@@ -94,32 +125,19 @@ def _load_previous(conn, previous: dict) -> tuple[dict, list[dict]]:
     return minutes, open_items
 
 
-def build_relations(conn, meeting: dict, minutes: dict,
-                    options: dict | None = None) -> list[dict]:
-    options = options or {}
-    if options.get("enabled") is False:
-        return []
-    try:
-        max_previous = max(1, min(int(options.get("max_previous", MAX_PREVIOUS)), 50))
-        window_days = max(0, int(options.get("window_days", WINDOW_DAYS)))
-        topic_threshold = float(options.get("topic_threshold", TOPIC_MATCH_THRESHOLD))
-        task_threshold = float(options.get("task_threshold", TASK_MATCH_THRESHOLD))
-    except (TypeError, ValueError):
-        max_previous, window_days = MAX_PREVIOUS, WINDOW_DAYS
-        topic_threshold, task_threshold = TOPIC_MATCH_THRESHOLD, TASK_MATCH_THRESHOLD
-    groups = parse_hint_groups(options.get("hint", ""))
-
-    candidates = meeting_repo.relation_candidates(
-        conn, meeting["project_id"], meeting["id"],
-        since=_since(meeting, window_days), owner_id=options.get("owner_id"),
-        limit=SCAN_LIMIT)
-
+def _select_candidates(conn, meeting: dict, minutes: dict, options: dict,
+                       max_previous: int, window_days: int,
+                       groups: list[list[str]]
+                       ) -> list[tuple[dict, dict, list[dict]]]:
     current_topics = minutes.get("topics", [])
     current_actions = minutes.get("actions", [])
     current_text = "\n".join(
         [_topic_text(topic) for topic in current_topics]
         + [str(action.get("task") or "") for action in current_actions])
-
+    candidates = meeting_repo.relation_candidates(
+        conn, meeting["project_id"], meeting["id"],
+        since=_since(meeting, window_days), owner_id=options.get("owner_id"),
+        limit=SCAN_LIMIT)
     # 最近 N 场始终参与；更早的会议只有命中关联关键词时才纳入。
     selected: list[tuple[dict, dict, list[dict]]] = []
     for index, previous in enumerate(candidates):
@@ -132,6 +150,32 @@ def build_relations(conn, meeting: dict, minutes: dict,
             selected.append((previous, previous_minutes, open_items))
         if len(selected) >= max_previous * 2:
             break
+    return selected
+
+
+def _bounds(options: dict) -> tuple[int, int, float, float]:
+    try:
+        max_previous = max(1, min(int(options.get("max_previous", MAX_PREVIOUS)), 50))
+        window_days = max(0, int(options.get("window_days", WINDOW_DAYS)))
+        topic_threshold = float(options.get("topic_threshold", TOPIC_MATCH_THRESHOLD))
+        task_threshold = float(options.get("task_threshold", TASK_MATCH_THRESHOLD))
+    except (TypeError, ValueError):
+        max_previous, window_days = MAX_PREVIOUS, WINDOW_DAYS
+        topic_threshold, task_threshold = TOPIC_MATCH_THRESHOLD, TASK_MATCH_THRESHOLD
+    return max_previous, window_days, topic_threshold, task_threshold
+
+
+def build_relations(conn, meeting: dict, minutes: dict,
+                    options: dict | None = None) -> list[dict]:
+    options = options or {}
+    if options.get("enabled") is False or options.get("mode") == "off":
+        return []
+    max_previous, window_days, topic_threshold, task_threshold = _bounds(options)
+    groups = parse_hint_groups(options.get("hint", ""))
+    selected = _select_candidates(conn, meeting, minutes, options,
+                                  max_previous, window_days, groups)
+    current_topics = minutes.get("topics", [])
+    current_actions = minutes.get("actions", [])
 
     result: list[dict] = []
     matched_topics: set[str] = set()
@@ -180,3 +224,163 @@ def build_relations(conn, meeting: dict, minutes: dict,
             })
             break
     return result
+
+
+def _previous_items(meeting: dict, minutes: dict, open_items: list[dict],
+                    mode: str) -> tuple[list[dict], list[dict]]:
+    """整理历史会议中仍需跟踪的事项，并生成稳定 ref 供模型引用。"""
+    items: list[dict] = []
+    for action in open_items:
+        items.append({
+            "ref": f"{meeting['uid']}:action:{action.get('id')}",
+            "kind": "action",
+            "text": str(action.get("task") or ""),
+            "owner": str(action.get("owner") or ""),
+            "due": str(action.get("due") or ""),
+            "quote": str(action.get("quote") or ""),
+        })
+    for index, issue in enumerate(minutes.get("open_issues") or []):
+        items.append({
+            "ref": f"{meeting['uid']}:issue:{index}",
+            "kind": "open_issue",
+            "text": str(issue.get("text") or ""),
+            "reason": str(issue.get("reason") or ""),
+            "quote": str(issue.get("quote") or ""),
+        })
+    topics: list[dict] = []
+    if mode == "smart":
+        for index, topic in enumerate(minutes.get("topics") or []):
+            title = str(topic.get("title") or "").strip()
+            if title:
+                topics.append({
+                    "ref": f"{meeting['uid']}:topic:{index}",
+                    "title": title,
+                })
+    return items, topics
+
+
+def _clean_analysis(data: dict, mode: str, refs: dict[str, dict]) -> dict:
+    if not isinstance(data, dict):
+        data = {}
+    summary = str(data.get("summary") or "").strip()[:500]
+    items: list[dict] = []
+    for raw in (data.get("items") or [])[:MAX_ANALYSIS_ITEMS]:
+        if not isinstance(raw, dict):
+            continue
+        text = str(raw.get("text") or "").strip()[:200]
+        if not text:
+            continue
+        kind = str(raw.get("kind") or "action")
+        if kind not in {"action", "decision", "open_issue", "topic"}:
+            kind = "action"
+        status = str(raw.get("status") or "unhandled")
+        if status not in {"done", "in_progress", "unhandled", "new",
+                          "pending", "repeated"}:
+            status = "unhandled"
+        if mode == "tracking" and (kind == "topic" or status == "repeated"):
+            continue
+        source = refs.get(str(raw.get("source_ref") or ""))
+        items.append({
+            "kind": kind,
+            "status": status,
+            "text": text,
+            "owner": str(raw.get("owner") or "")[:60],
+            "due": str(raw.get("due") or "")[:60],
+            "source_uid": source["uid"] if source else "",
+            "source_title": source["title"] if source else "",
+            "source_time": source["recorded_at"] if source else "",
+            "evidence": str(raw.get("evidence") or "").strip()[:300],
+            "note": str(raw.get("note") or "").strip()[:300],
+        })
+    return {
+        "mode": mode,
+        "summary": summary,
+        "items": items,
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def build_analysis(cfg: Config, conn, meeting: dict, minutes: dict,
+                   options: dict | None = None,
+                   llm_settings: dict | None = None) -> dict | None:
+    """调用大模型分析历史待办/待定的落实状态；仅 tracking/smart 模式。"""
+    options = options or {}
+    mode = str(options.get("mode") or "basic")
+    if options.get("enabled") is False or mode not in {"tracking", "smart"}:
+        return None
+    max_previous, window_days, _, _ = _bounds(options)
+    groups = parse_hint_groups(options.get("hint", ""))
+    selected = _select_candidates(conn, meeting, minutes, options,
+                                  max_previous, window_days, groups)
+
+    refs: dict[str, dict] = {}
+    previous: list[dict] = []
+    previous_topics: list[dict] = []
+    for old, old_minutes, open_items in selected:
+        items, topics = _previous_items(old, old_minutes, open_items, mode)
+        for item in items:
+            if len(previous) >= MAX_PREVIOUS_ITEMS:
+                break
+            ref = item.pop("ref")
+            entry = {
+                "ref": ref,
+                "kind": item["kind"],
+                "text": item["text"],
+                "owner": item.get("owner", ""),
+                "due": item.get("due", ""),
+                "quote": item.get("quote", ""),
+                "reason": item.get("reason", ""),
+                "meeting_uid": old["uid"],
+                "meeting_title": old["title"],
+                "recorded_at": old["recorded_at"],
+            }
+            refs[ref] = {"uid": old["uid"], "title": old["title"],
+                         "recorded_at": old["recorded_at"]}
+            previous.append(entry)
+        for topic in topics:
+            previous_topics.append({
+                "ref": topic["ref"],
+                "title": topic["title"],
+                "meeting_uid": old["uid"],
+                "meeting_title": old["title"],
+                "recorded_at": old["recorded_at"],
+            })
+            refs[topic["ref"]] = {"uid": old["uid"], "title": old["title"],
+                                  "recorded_at": old["recorded_at"]}
+        if len(previous) >= MAX_PREVIOUS_ITEMS and mode != "smart":
+            break
+
+    if not previous and not previous_topics:
+        return {"mode": mode, "summary": "暂无可跟踪的历史待办或待定事项。",
+                "items": [],
+                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+
+    current = {
+        "meeting_uid": meeting["uid"],
+        "meeting_title": meeting["title"],
+        "recorded_at": meeting["recorded_at"],
+        "summary": minutes.get("summary", ""),
+        "topics": minutes.get("topics", []),
+        "decisions": minutes.get("decisions", []),
+        "actions": minutes.get("actions", []),
+        "open_issues": minutes.get("open_issues", []),
+    }
+    instruction = (
+        "只分析历史待办与待定事项在本次会议中的落实情况，以及本次新增的待办/待决策；"
+        "不要输出重复议题。"
+        if mode == "tracking" else
+        "分析历史待办与待定事项的落实情况，同时识别重复议题（kind=topic、"
+        "status=repeated），给出综合判断。")
+    payload = {
+        "模式": mode,
+        "要求": instruction,
+        "本次会议": current,
+        "历史待跟进事项": previous,
+        "历史议题": previous_topics if mode == "smart" else [],
+    }
+    provider = build_llm(cfg, llm_settings)
+    data = provider.complete_json(
+        ANALYSIS_SYSTEM_PROMPT,
+        "以下是会议数据，请按要求输出 JSON：\n"
+        + json.dumps(payload, ensure_ascii=False))
+    return _clean_analysis(data, mode, refs)

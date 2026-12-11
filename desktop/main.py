@@ -331,14 +331,18 @@ class RecorderApp:
                                       weight="bold")).pack(anchor="w")
 
         self.server_var = tk.StringVar(value=self.config.server)
+        self.fallback_var = tk.StringVar(value=self.config.fallback_server)
         self.username_var = tk.StringVar(value=self.config.username)
         self.remember_var = tk.BooleanVar(value=self.config.remember)
         self.trust_var = tk.BooleanVar(value=self.config.trust_self_signed)
         self.password_var = tk.StringVar()
 
         self.server_entry = self._login_entry(
-            content, self.server_var, "服务器地址",
+            content, self.server_var, "内网地址（优先）",
             "例如 http://192.168.110.14:8000")
+        self.fallback_entry = self._login_entry(
+            content, self.fallback_var, "外网地址（可选，内网连不上时自动切换）",
+            "例如 https://mm.example.com")
         self.username_entry = self._login_entry(
             content, self.username_var, "账号", "登录账号")
         self.password_entry = self._login_entry(
@@ -552,10 +556,15 @@ class RecorderApp:
 
     # ---------- 自动更新 ----------
 
+    def _update_server(self) -> str:
+        if self.api is not None and self.logged_in:
+            return self.api.active_base
+        return self.server_var.get().strip() or self.config.server
+
     def _auto_check_update(self) -> None:
         if self.closing or self.update_checking or self.update_downloading:
             return
-        server = self.server_var.get().strip() or self.config.server
+        server = self._update_server()
         if not server:
             return
         self.update_checking = True
@@ -566,7 +575,7 @@ class RecorderApp:
     def _manual_check_update(self) -> None:
         if self.closing or self.update_checking or self.update_downloading:
             return
-        server = self.server_var.get().strip() or self.config.server
+        server = self._update_server()
         if not server:
             messagebox.showinfo(APP_TITLE, "请先填写服务器地址", parent=self.root)
             return
@@ -629,7 +638,7 @@ class RecorderApp:
         self.update_downloading = True
         self._set_main_status(f"正在下载更新 v{info.version}…")
         self.upload_bar.set(0)
-        server = self.server_var.get().strip() or self.config.server
+        server = self._update_server()
         threading.Thread(target=self._download_update_worker,
                          args=(server, self.trust_var.get(), info),
                          daemon=True).start()
@@ -705,7 +714,8 @@ class RecorderApp:
                       "登录状态与当前服务器不一致，请重新登录")
             return
         try:
-            api = ApiClient(self.config.server, self.config.trust_self_signed)
+            api = ApiClient(self.config.server, self.config.trust_self_signed,
+                            self.config.fallback_server)
             api.set_cookie(session.get("cookie", ""), session.get("host", ""))
             me = api.me()
         except ApiError as exc:
@@ -724,6 +734,7 @@ class RecorderApp:
 
     def do_login(self) -> None:
         server = self.server_var.get().strip()
+        fallback = self.fallback_var.get().strip()
         username = self.username_var.get().strip()
         password = self.password_var.get()
         if not server or not username:
@@ -732,11 +743,13 @@ class RecorderApp:
         self.login_btn.configure(state="disabled", text="正在登录…")
         self._set_login_status("正在连接服务器…")
         threading.Thread(target=self._login_worker,
-                         args=(server, username, password), daemon=True).start()
+                         args=(server, fallback, username, password),
+                         daemon=True).start()
 
-    def _login_worker(self, server: str, username: str, password: str) -> None:
+    def _login_worker(self, server: str, fallback: str, username: str,
+                      password: str) -> None:
         try:
-            api = ApiClient(server, self.trust_var.get())
+            api = ApiClient(server, self.trust_var.get(), fallback)
             api.login(username, password)
             me = api.me()
         except ApiError as exc:
@@ -760,6 +773,7 @@ class RecorderApp:
         self.password_var.set("")
         self.login_btn.configure(state="normal", text="登录并开始")
         self.config.server = api.base
+        self.config.fallback_server = api.fallback
         self.config.username = me.get("username", self.username_var.get())
         self.config.remember = bool(self.remember_var.get())
         self.config.trust_self_signed = bool(self.trust_var.get())
@@ -769,8 +783,9 @@ class RecorderApp:
         else:
             clear_session()
         role = "管理员" if me.get("role") == "admin" else "成员"
+        line = "" if api.active_base == api.base else " · 外网"
         self.account_label.configure(
-            text=f"{self.config.username} · {role}")
+            text=f"{self.config.username} · {role}{line}")
         self._show_main()
         self._set_main_status("登录成功，正在读取项目与模板…")
         threading.Thread(target=self._load_workspace_worker, daemon=True).start()
@@ -1473,6 +1488,7 @@ class RecorderApp:
             if device is not None:
                 self.config.device = device.key
             self.config.server = self.server_var.get().strip() or self.config.server
+            self.config.fallback_server = self.fallback_var.get().strip()
             self.config.username = self.username_var.get().strip() or self.config.username
             self.config.remember = bool(self.remember_var.get())
             self.config.trust_self_signed = bool(self.trust_var.get())
@@ -1486,8 +1502,8 @@ class RecorderApp:
         self.main_frame.pack_forget()
         self.login_frame.pack(fill="both", expand=True)
         self.account_box.pack_forget()
-        self.root.minsize(440, 460)
-        self._resize(480, 520)
+        self.root.minsize(440, 520)
+        self._resize(500, 610)
         self.root.after(50, self.password_entry.focus_set)
 
     def _show_main(self) -> None:

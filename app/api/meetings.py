@@ -3,6 +3,8 @@ from fastapi import APIRouter, Body, Request
 from app.api.auth import can_access_meeting, require_admin
 from app.api.errors import ApiError
 from app.core import state
+from app.providers.errors import ProviderError
+from app.services import minute_edit
 from app.storage import db, meeting_repo
 
 router = APIRouter(prefix="/api")
@@ -59,6 +61,67 @@ def rename_meeting(request: Request, uid: str, payload: dict = Body(...)):
             raise ApiError(400, "invalid_title", "会议名称不能超过 60 个字符")
         meeting_repo.update_fields(conn, m["id"], title=title, title_auto=0)
         return {"ok": True, "title": title}
+    finally:
+        conn.close()
+
+
+@router.post("/meetings/{uid}/minutes")
+def save_minutes(request: Request, uid: str, payload: dict = Body(...)):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        meeting = meeting_repo.get_by_uid(conn, uid)
+        if not can_access_meeting(request.state.user, meeting):
+            raise ApiError(404, "not_found", "会议不存在")
+        try:
+            return minute_edit.save_minutes(cfg, uid, payload)
+        except LookupError as exc:
+            raise ApiError(404, "not_found", str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, "invalid_minutes", str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.post("/meetings/{uid}/actions/{action_id}")
+def set_action_status(request: Request, uid: str, action_id: int,
+                      payload: dict = Body(...)):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        meeting = meeting_repo.get_by_uid(conn, uid)
+        if not can_access_meeting(request.state.user, meeting):
+            raise ApiError(404, "not_found", "会议不存在")
+        status = str(payload.get("status") or "")
+        try:
+            changed = minute_edit.set_action_status(cfg, uid, action_id, status)
+        except LookupError as exc:
+            raise ApiError(404, "not_found", str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, "invalid_status", str(exc)) from exc
+        if not changed:
+            raise ApiError(404, "not_found", "待办不存在")
+        return {"ok": True, "status": status}
+    finally:
+        conn.close()
+
+
+@router.post("/meetings/{uid}/relations/refresh")
+def refresh_relations(request: Request, uid: str):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        meeting = meeting_repo.get_by_uid(conn, uid)
+        if not can_access_meeting(request.state.user, meeting):
+            raise ApiError(404, "not_found", "会议不存在")
+        try:
+            return minute_edit.refresh_relations(cfg, uid)
+        except LookupError as exc:
+            raise ApiError(404, "not_found", str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, "invalid_minutes", str(exc)) from exc
+        except ProviderError as exc:
+            raise ApiError(503, exc.code, exc.message) from exc
     finally:
         conn.close()
 

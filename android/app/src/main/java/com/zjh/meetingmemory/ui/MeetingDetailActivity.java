@@ -58,7 +58,7 @@ public class MeetingDetailActivity extends AppCompatActivity {
         binding.swipe.setOnRefreshListener(() -> binding.webView.reload());
         setupWebView();
         syncCookie();
-        binding.webView.loadUrl(prefs.baseUrl() + "/m/" + uid);
+        binding.webView.loadUrl(prefs.activeBaseUrl() + "/m/" + uid);
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -103,7 +103,7 @@ public class MeetingDetailActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                String baseHost = Uri.parse(prefs.baseUrl()).getHost();
+                String baseHost = Uri.parse(prefs.activeBaseUrl()).getHost();
                 if (uri.getHost() != null && uri.getHost().equalsIgnoreCase(baseHost)) {
                     return false;
                 }
@@ -118,17 +118,16 @@ public class MeetingDetailActivity extends AppCompatActivity {
 
     private void syncCookie() {
         String cookie = prefs.cookie();
-        String host = prefs.cookieHost();
-        String baseHost = Uri.parse(prefs.baseUrl()).getHost();
-        if (cookie.isEmpty() || host.isEmpty() || baseHost == null
-                || !host.equalsIgnoreCase(baseHost)) {
+        if (cookie.isEmpty()) {
             return;
         }
-        for (String part : cookie.split(";")) {
-            String value = part.trim();
-            if (!value.isEmpty()) {
-                CookieManager.getInstance().setCookie(prefs.baseUrl(),
-                        value + "; path=/");
+        for (String base : prefs.baseUrls()) {
+            for (String part : cookie.split(";")) {
+                String value = part.trim();
+                if (!value.isEmpty()) {
+                    CookieManager.getInstance().setCookie(base,
+                            value + "; path=/");
+                }
             }
         }
         CookieManager.getInstance().flush();
@@ -136,7 +135,7 @@ public class MeetingDetailActivity extends AppCompatActivity {
 
     /** 详情页里重新登录后，把新的会话同步回原生请求。 */
     private void syncCookieFromWeb() {
-        String raw = CookieManager.getInstance().getCookie(prefs.baseUrl());
+        String raw = CookieManager.getInstance().getCookie(prefs.activeBaseUrl());
         if (raw == null || raw.isEmpty()) {
             return;
         }
@@ -151,7 +150,7 @@ public class MeetingDetailActivity extends AppCompatActivity {
         if (session == null || session.isEmpty() || session.equals(prefs.cookie())) {
             return;
         }
-        String host = Uri.parse(prefs.baseUrl()).getHost();
+        String host = Uri.parse(prefs.activeBaseUrl()).getHost();
         prefs.setCookie(host == null ? "" : host, session);
         com.zjh.meetingmemory.core.ApiClient.reset();
         com.zjh.meetingmemory.net.UploadWorker.resumeAuthPending(

@@ -176,7 +176,7 @@ public class WebFragment extends Fragment {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                String baseHost = Uri.parse(prefs.baseUrl()).getHost();
+                String baseHost = Uri.parse(prefs.activeBaseUrl()).getHost();
                 if (uri.getHost() != null && baseHost != null
                         && uri.getHost().equalsIgnoreCase(baseHost)) {
                     return false;
@@ -219,7 +219,7 @@ public class WebFragment extends Fragment {
         }
         syncCookieToWebView();
         binding.webProgress.setVisibility(View.VISIBLE);
-        binding.webView.loadUrl(prefs.baseUrl() + path);
+        binding.webView.loadUrl(prefs.activeBaseUrl() + path);
         loaded = true;
     }
 
@@ -239,17 +239,16 @@ public class WebFragment extends Fragment {
 
     private void syncCookieToWebView() {
         String cookie = prefs.cookie();
-        String host = prefs.cookieHost();
-        String baseHost = Uri.parse(prefs.baseUrl()).getHost();
-        if (cookie.isEmpty() || host.isEmpty() || baseHost == null
-                || !host.equalsIgnoreCase(baseHost)) {
+        if (cookie.isEmpty()) {
             return;
         }
-        for (String part : cookie.split(";")) {
-            String value = part.trim();
-            if (!value.isEmpty()) {
-                CookieManager.getInstance().setCookie(prefs.baseUrl(),
-                        value + "; path=/");
+        for (String base : prefs.baseUrls()) {
+            for (String part : cookie.split(";")) {
+                String value = part.trim();
+                if (!value.isEmpty()) {
+                    CookieManager.getInstance().setCookie(base,
+                            value + "; path=/");
+                }
             }
         }
         CookieManager.getInstance().flush();
@@ -259,7 +258,7 @@ public class WebFragment extends Fragment {
         if (binding == null) {
             return;
         }
-        String raw = CookieManager.getInstance().getCookie(prefs.baseUrl());
+        String raw = CookieManager.getInstance().getCookie(prefs.activeBaseUrl());
         if (raw == null || raw.isEmpty()) {
             return;
         }
@@ -275,7 +274,7 @@ public class WebFragment extends Fragment {
             return;
         }
         if (!session.equals(prefs.cookie())) {
-            String host = Uri.parse(prefs.baseUrl()).getHost();
+            String host = Uri.parse(prefs.activeBaseUrl()).getHost();
             prefs.setCookie(host == null ? "" : host, session);
             ApiClient.reset();
             com.zjh.meetingmemory.net.UploadWorker.resumeAuthPending(
@@ -292,7 +291,7 @@ public class WebFragment extends Fragment {
         if (url == null) {
             return;
         }
-        String base = prefs.baseUrl();
+        String base = prefs.activeBaseUrl();
         if (!url.startsWith(base)) {
             return;
         }

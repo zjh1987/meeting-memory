@@ -117,7 +117,7 @@ public final class AppUpdater {
                                      DownloadCallback callback) {
         Context app = context.getApplicationContext();
         EXECUTOR.execute(() -> {
-            String base = new AppPrefs(app).baseUrl();
+            String base = new AppPrefs(app).activeBaseUrl();
             if (base.isEmpty()) {
                 callback.onDone(null, "服务器地址为空，请先登录");
                 return;

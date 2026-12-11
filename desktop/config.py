@@ -39,6 +39,7 @@ def _session_path() -> Path:
 @dataclass
 class AppConfig:
     server: str = "http://192.168.110.14:8000"
+    fallback_server: str = ""
     username: str = "admin"
     remember: bool = True
     trust_self_signed: bool = False

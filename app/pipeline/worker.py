@@ -51,6 +51,25 @@ def _run_relations(cfg, conn, meeting):
                 options["owner_id"] = owner_id
         relation_repo.replace(conn, meeting["id"],
                               relations.build_relations(conn, fresh, data, options))
+        mode = options.get("mode", "basic")
+        analysis = None
+        if options.get("enabled") and mode in {"tracking", "smart"}:
+            try:
+                analysis = relations.build_analysis(
+                    cfg, conn, fresh, data, options,
+                    settings_service.llm_settings(cfg, conn))
+            except Exception as exc:
+                traceback.print_exc()
+                log_event("warn", "relation_analysis_failed",
+                          uid=fresh["uid"], detail=str(exc))
+                analysis = {
+                    "mode": mode, "summary": "", "items": [],
+                    "error": "智能关联分析暂不可用，已保留基础关联",
+                }
+        meeting_repo.update_fields(
+            conn, meeting["id"],
+            relation_analysis=json.dumps(analysis, ensure_ascii=False)
+            if analysis else None)
         meeting_repo.set_status(conn, meeting["id"], "done")
     except Exception as exc:
         traceback.print_exc()

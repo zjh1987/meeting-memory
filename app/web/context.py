@@ -4,6 +4,15 @@ from app.core import state
 from app.services import settings as settings_service
 from app.storage import action_repo, relation_repo
 
+ANALYSIS_STATUS = {
+    "done": ("已处理", "done"),
+    "in_progress": ("推进中", "processing"),
+    "unhandled": ("未处理", "failed"),
+    "new": ("本次新增", "processing"),
+    "pending": ("待决策", "processing"),
+    "repeated": ("议题重复", "closed"),
+}
+
 
 def failure_hint(meeting: dict) -> str:
     """把技术错误码翻译成用户能理解、可行动的提示。"""
@@ -48,6 +57,19 @@ def build_context(conn, meeting: dict, user: dict | None = None) -> dict:
     owner_scope = None
     if user and user.get("role") != "admin":
         owner_scope = user["id"]
+    analysis = None
+    if meeting.get("relation_analysis"):
+        try:
+            analysis = json.loads(meeting["relation_analysis"])
+        except (TypeError, ValueError):
+            analysis = None
+    if analysis:
+        for item in analysis.get("items") or []:
+            label, css = ANALYSIS_STATUS.get(
+                str(item.get("status") or ""), ("待确认", "processing"))
+            item["status_label"] = label
+            item["status_class"] = css
+    relation_mode = settings_service.relation_settings(conn).get("mode", "basic")
     return {
         "minutes": minutes,
         "transcript": transcript,
@@ -60,4 +82,10 @@ def build_context(conn, meeting: dict, user: dict | None = None) -> dict:
         "processing": meeting["status"] not in {"done", "failed"},
         "failure_hint": failure_hint(meeting),
         "can_retry": state.can_retry(meeting),
+        "analysis": analysis,
+        "relation_mode": relation_mode,
+        "history_refreshable": bool(
+            user and minutes and meeting.get("status") == "done"
+            and (user.get("role") == "admin"
+                 or meeting.get("owner_id") == user.get("id"))),
     }

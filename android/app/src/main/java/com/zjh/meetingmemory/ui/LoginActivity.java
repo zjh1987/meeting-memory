@@ -36,6 +36,7 @@ public class LoginActivity extends AppCompatActivity {
 
         binding.etUrl.setText(prefs.baseUrl().isEmpty()
                 ? "http://192.168.110.14:8000" : prefs.baseUrl());
+        binding.etFallback.setText(prefs.fallbackBaseUrl());
         binding.etUsername.setText(prefs.username().isEmpty()
                 ? "admin" : prefs.username());
         binding.cbSelfSigned.setChecked(prefs.allowSelfSigned());
@@ -49,6 +50,8 @@ public class LoginActivity extends AppCompatActivity {
             return;
         }
         String base = AppPrefs.normalizeBase(binding.etUrl.getText().toString());
+        String fallback = AppPrefs.normalizeBase(
+                binding.etFallback.getText().toString());
         if (base.isEmpty()) {
             showResult("请先填写服务器地址", false);
             return;
@@ -59,13 +62,22 @@ public class LoginActivity extends AppCompatActivity {
         executor.execute(() -> {
             ApiClient.TestResult result = ApiClient.testConnection(
                     getApplicationContext(), base, trust);
+            String prefix = "";
+            if (!result.ok && !fallback.isEmpty()) {
+                ApiClient.TestResult alternate = ApiClient.testConnection(
+                        getApplicationContext(), fallback, trust);
+                prefix = "内网地址不可用，已测试外网地址。\n";
+                result = alternate;
+            }
+            final String head = prefix;
+            final ApiClient.TestResult checked = result;
             runOnUiThread(() -> {
                 setBusy(false, "");
-                String text = result.message;
-                if (result.fingerprint != null && !result.fingerprint.isEmpty()) {
-                    text += "\n证书 SHA-256：" + result.fingerprint;
+                String text = head + checked.message;
+                if (checked.fingerprint != null && !checked.fingerprint.isEmpty()) {
+                    text += "\n证书 SHA-256：" + checked.fingerprint;
                 }
-                showResult(text, result.ok);
+                showResult(text, checked.ok);
             });
         });
     }
@@ -75,6 +87,8 @@ public class LoginActivity extends AppCompatActivity {
             return;
         }
         String base = AppPrefs.normalizeBase(binding.etUrl.getText().toString());
+        String fallback = AppPrefs.normalizeBase(
+                binding.etFallback.getText().toString());
         String username = binding.etUsername.getText().toString().trim();
         String password = binding.etPassword.getText().toString();
         if (base.isEmpty()) {
@@ -94,7 +108,8 @@ public class LoginActivity extends AppCompatActivity {
         boolean trust = binding.cbSelfSigned.isChecked();
         executor.execute(() -> {
             ApiClient.LoginResult result = ApiClient.login(
-                    getApplicationContext(), base, username, password, trust);
+                    getApplicationContext(), base, fallback,
+                    username, password, trust);
             runOnUiThread(() -> {
                 setBusy(false, "");
                 if (!result.ok) {
@@ -102,6 +117,8 @@ public class LoginActivity extends AppCompatActivity {
                     return;
                 }
                 prefs.setBaseUrl(base);
+                prefs.setFallbackBaseUrl(fallback);
+                prefs.setActiveBaseUrl(result.baseUrl);
                 prefs.setUsername(username);
                 prefs.setAllowSelfSigned(trust);
                 ApiClient.reset();

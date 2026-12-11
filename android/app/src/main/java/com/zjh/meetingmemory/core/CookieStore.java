@@ -37,9 +37,8 @@ public class CookieStore implements CookieJar {
     @Override
     public List<Cookie> loadForRequest(@NonNull HttpUrl url) {
         List<Cookie> result = new ArrayList<>();
-        String host = prefs.cookieHost();
         String raw = prefs.cookie();
-        if (raw.isEmpty() || host.isEmpty() || !host.equalsIgnoreCase(url.host())) {
+        if (raw.isEmpty() || !allowedHost(url.host())) {
             return result;
         }
         for (String part : raw.split(";")) {
@@ -49,5 +48,25 @@ public class CookieStore implements CookieJar {
             }
         }
         return result;
+    }
+
+    /** 同一登录态可发送到已配置的内网/外网地址。 */
+    private boolean allowedHost(String host) {
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        if (host.equalsIgnoreCase(prefs.cookieHost())) {
+            return true;
+        }
+        for (String base : prefs.baseUrls()) {
+            try {
+                String value = new java.net.URI(base).getHost();
+                if (value != null && value.equalsIgnoreCase(host)) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
     }
 }

@@ -213,11 +213,21 @@
 <div class="card tab-panel hidden" id="panel-relations">
   <h2 class="section-title">跨会议关联</h2>
   <p class="muted" style="margin-top:-6px">
-    关联完全在服务器本地完成：只回看同项目历史会议的议题与未闭环待办，
-    按时间范围与关键词匹配，不调用大模型，因此不会增加任何 API 费用。
+    基础模式只在本机按关键词与相似度匹配历史议题和未闭环待办，不产生大模型费用；
+    智能模式会额外调用一次大模型，分析历史待办/待定事项在本次会议中是否已处理、
+    有推进或仍未落实，并给出直观结论。
   </p>
   <div class="field">
-    <label><input type="checkbox" id="rel-enabled"> 启用跨会议关联</label>
+    <label>分析方式</label>
+    <select id="rel-mode">
+      <option value="off">关闭跨会议关联</option>
+      <option value="basic">基础关联（本地规则，无大模型费用）</option>
+      <option value="tracking">待办闭环分析（大模型：待办/待定是否处理）</option>
+      <option value="smart">综合分析（大模型：待办 + 决策 + 重复议题）</option>
+    </select>
+    <div class="hint">
+      切换后对下一场会议生效；已生成会议可在详情页点“重新分析关联”应用新模式。
+    </div>
   </div>
   <div class="grid2">
     <div class="field">
@@ -563,7 +573,7 @@ async function loadSettings() {
     </tr>`).join("");
 
   const rel = data.relations;
-  $("rel-enabled").checked = !!rel.enabled;
+  $("rel-mode").value = rel.mode || (rel.enabled ? "basic" : "off");
   $("rel-window").value = rel.window_days;
   $("rel-max").value = rel.max_previous;
   $("rel-topic").value = rel.topic_threshold;
@@ -664,15 +674,19 @@ $("asr-check").addEventListener("click", async () => {
 
 $("rel-save").addEventListener("click", async () => {
   try {
+    const mode = $("rel-mode").value;
     await api("/api/admin/relations", {method: "POST", body: JSON.stringify({
-      enabled: $("rel-enabled").checked,
+      enabled: mode !== "off",
+      mode,
       window_days: Number($("rel-window").value),
       max_previous: Number($("rel-max").value),
       topic_threshold: Number($("rel-topic").value),
       task_threshold: Number($("rel-task").value),
       hint: $("rel-hint").value
     })});
-    setStatus("rel-status", "已保存，下一场会议立即生效（不会产生额外 API 费用）");
+    setStatus("rel-status", mode === "tracking" || mode === "smart"
+      ? "已保存，下一场会议生成纪要后会额外调用一次大模型分析"
+      : "已保存，下一场会议立即生效");
     await loadSettings();
   } catch (err) { setStatus("rel-status", err.message, true); }
 });

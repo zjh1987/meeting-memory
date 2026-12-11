@@ -1,3 +1,5 @@
+import json
+
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
@@ -5,7 +7,7 @@ from app.api.auth import can_access_meeting
 from app.core import state
 from app.services import dashboard as dashboard_service
 from app.services import settings as settings_service
-from app.storage import db, files, meeting_repo, project_repo
+from app.storage import action_repo, db, files, meeting_repo, project_repo
 from app.web import context, render
 
 router = APIRouter()
@@ -108,6 +110,40 @@ def meeting_page(request: Request, uid: str):
         progress=state.progress_of(meeting["status"]),
         standalone=False, user=request.state.user, **ctx,
     ))
+
+
+@router.get("/m/{uid}/edit", response_class=HTMLResponse)
+def meeting_edit_page(request: Request, uid: str):
+    cfg = request.app.state.cfg
+    user = request.state.user
+    conn = db.connect(cfg.db_path)
+    try:
+        meeting = meeting_repo.get_by_uid(conn, uid)
+        if not can_access_meeting(user, meeting) or not meeting["minutes"]:
+            return HTMLResponse("<h1>404</h1><p>会议不存在或还没有纪要</p>",
+                                status_code=404)
+        try:
+            minutes = json.loads(meeting["minutes"])
+        except (TypeError, ValueError):
+            minutes = {}
+        ctx = context.build_context(conn, meeting, user)
+        initial = {
+            "summary": minutes.get("summary") or "",
+            "topics": minutes.get("topics") or [],
+            "decisions": minutes.get("decisions") or [],
+            "actions": action_repo.list_for(conn, meeting["id"]),
+            "open_issues": minutes.get("open_issues") or [],
+            "people": minutes.get("people") or [],
+            "custom_sections": minutes.get("custom_sections") or [],
+            "sections": ctx["tmpl"]["sections"],
+            "template_sections": ctx["tmpl"].get("custom_sections") or [],
+        }
+    finally:
+        conn.close()
+    return HTMLResponse(render.render(
+        "meeting_edit.html", m=meeting, user=user,
+        project_name=ctx["project_name"], tmpl=ctx["tmpl"],
+        initial_json=json.dumps(initial, ensure_ascii=False)))
 
 
 @router.get("/voiceprints", response_class=HTMLResponse)

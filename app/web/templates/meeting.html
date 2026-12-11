@@ -7,12 +7,17 @@
     <div class="sub">
       {{ project_name }} · {{ m.recorded_at }} · {{ m.duration_sec|mmss }}
       {% if m.asr_seconds %} · 转写耗时 {{ '%.1f'|format(m.asr_seconds) }} 秒{% endif %}
+      {% if m.minutes_edited_at %} · 人工修订于 {{ m.minutes_edited_at }}{% endif %}
     </div>
   </div>
   <div class="actions">
     {% if user and not standalone and (user.role == "admin" or m.owner_id == user.id) %}
     <button class="btn ghost small" id="rename-btn" data-title="{{ m.title }}"
             data-tip="修改后不再自动命名">重命名</button>
+    {% endif %}
+    {% if user and not standalone and minutes and (user.role == "admin" or m.owner_id == user.id) %}
+    <a class="btn ghost small" href="/m/{{ m.uid }}/edit"
+       data-tip="人工修订纪要正文、待定事项与待办">编辑纪要</a>
     {% endif %}
     {% if user and user.role == "admin" and can_retry and not standalone %}
     <button class="btn ghost small retry-action" id="retry-btn"
@@ -138,6 +143,17 @@
   <div style="margin-bottom:14px">
     <div><strong>{{ item.owner }}</strong>：{{ item.task }}
       {% if item.due %}<span class="muted">（{{ item.due }}）</span>{% endif %}
+      <span class="chip {% if item.status == 'done' %}done{% elif item.status == 'cancelled' %}closed{% else %}processing{% endif %}">
+        {{ {'open': '待处理', 'done': '已完成', 'cancelled': '已取消'}.get(item.status, '待处理') }}
+      </span>
+      {% if user and not standalone and (user.role == "admin" or m.owner_id == user.id) %}
+      <select class="action-status" data-uid="{{ m.uid }}" data-action="{{ item.id }}"
+              data-tip="手动标记这条待办的处理状态" style="margin-left:6px">
+        <option value="open" {% if item.status == 'open' %}selected{% endif %}>待处理</option>
+        <option value="done" {% if item.status == 'done' %}selected{% endif %}>已完成</option>
+        <option value="cancelled" {% if item.status == 'cancelled' %}selected{% endif %}>已取消</option>
+      </select>
+      {% endif %}
     </div>
     <blockquote>{{ item.quote }}</blockquote>
   </div>
@@ -181,19 +197,65 @@
 {% endfor %}
 {% endif %}
 
-{% if relations %}
+{% if relations or analysis %}
 <div class="card">
   <details class="transcript">
-    <summary data-tip="与以往会议的关联默认折叠，点击展开">与以往会议的关联（{{ relations|length }} 条）</summary>
+    <summary data-tip="与以往会议的关联默认折叠，点击展开">
+      与以往会议的关联{% if analysis %}（智能分析 {{ analysis["items"]|length }} 条）{% else %}（{{ relations|length }} 条）{% endif %}
+    </summary>
     <div style="margin-top:14px">
-      {% for item in relations %}
-      <div style="margin-bottom:14px">
-        <strong>{{ '上次待办未落实' if item.kind == 'pending_carryover' else '议题重复' }}</strong>
-        <div>{{ item.detail }}</div>
-        <blockquote>{{ item.quote }}</blockquote>
-        <a href="/m/{{ item.target_uid }}">{{ item.target_title }} · {{ item.target_time }}</a>
+      {% if history_refreshable %}
+      <div class="toolbar" style="margin:0 0 10px">
+        <button class="btn ghost small" id="rel-refresh"
+                data-tip="按当前关联模式重新分析本场会议">重新分析关联</button>
+        <span class="muted" style="font-size:12px">
+          当前模式：{{ {'basic': '基础关联', 'tracking': '待办闭环', 'smart': '综合分析', 'off': '已关闭'}.get(relation_mode, relation_mode) }}
+        </span>
       </div>
-      {% endfor %}
+      {% endif %}
+
+      {% if analysis %}
+        {% if analysis.summary %}
+        <div class="notice" style="margin:0 0 14px">
+          <strong>分析结论：</strong>{{ analysis.summary }}
+        </div>
+        {% endif %}
+        {% if analysis.error %}
+        <p class="error" style="margin:0 0 12px">{{ analysis.error }}</p>
+        {% endif %}
+        {% for item in analysis["items"] %}
+        <div style="margin-bottom:14px">
+          <span class="chip {{ item.status_class }}">{{ item.status_label }}</span>
+          <strong>{{ item.text }}</strong>
+          {% if item.owner or item.due %}
+          <span class="muted">（{{ item.owner }}{% if item.owner and item.due %} · {% endif %}{{ item.due }}）</span>
+          {% endif %}
+          {% if item.source_uid %}
+          <a href="/m/{{ item.source_uid }}" style="margin-left:8px">
+            {{ item.source_title }} · {{ item.source_time }}
+          </a>
+          {% endif %}
+          {% if item.evidence %}<blockquote>{{ item.evidence }}</blockquote>{% endif %}
+          {% if item.note %}<div class="muted" style="font-size:13px">{{ item.note }}</div>{% endif %}
+        </div>
+        {% else %}
+        <p class="muted" style="margin:0">没有发现需要特别跟进的历史事项。</p>
+        {% endfor %}
+      {% else %}
+        {% if relation_mode in ('tracking', 'smart') %}
+        <p class="muted" style="margin:0 0 12px">
+          本场会议还没有智能关联分析。点击“重新分析关联”即可按当前模式生成。
+        </p>
+        {% endif %}
+        {% for item in relations %}
+        <div style="margin-bottom:14px">
+          <strong>{{ '上次待办未落实' if item.kind == 'pending_carryover' else '议题重复' }}</strong>
+          <div>{{ item.detail }}</div>
+          <blockquote>{{ item.quote }}</blockquote>
+          <a href="/m/{{ item.target_uid }}">{{ item.target_title }} · {{ item.target_time }}</a>
+        </div>
+        {% endfor %}
+      {% endif %}
     </div>
   </details>
 </div>
@@ -307,6 +369,50 @@ if (closeBtn) {
     });
     if (resp.ok) location.reload();
     else alert((await resp.json()).error.message);
+  });
+}
+document.querySelectorAll(".action-status").forEach(select => {
+  select.addEventListener("change", async () => {
+    select.disabled = true;
+    try {
+      const resp = await fetch(
+        `/api/meetings/${select.dataset.uid}/actions/${select.dataset.action}`,
+        {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({status: select.value})
+        });
+      if (resp.ok) {
+        location.reload();
+        return;
+      }
+      const data = await resp.json();
+      alert((data.error && data.error.message) || "状态更新失败");
+    } catch (_) {
+      alert("网络请求失败");
+    }
+    select.disabled = false;
+  });
+});
+const relRefresh = document.getElementById("rel-refresh");
+if (relRefresh) {
+  relRefresh.addEventListener("click", async () => {
+    relRefresh.disabled = true;
+    relRefresh.textContent = "分析中…";
+    try {
+      const resp = await fetch("/api/meetings/{{ m.uid }}/relations/refresh",
+                               {method: "POST"});
+      if (resp.ok) {
+        location.reload();
+        return;
+      }
+      const data = await resp.json();
+      alert((data.error && data.error.message) || "关联分析失败");
+    } catch (_) {
+      alert("网络请求失败");
+    }
+    relRefresh.disabled = false;
+    relRefresh.textContent = "重新分析关联";
   });
 }
 const search = document.getElementById("seg-search");

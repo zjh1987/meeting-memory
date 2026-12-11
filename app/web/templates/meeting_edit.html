@@ -1,0 +1,370 @@
+{% extends "base.html" %}
+{% block title %}编辑纪要 · {{ m.title }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>编辑纪要</h1>
+    <div class="sub">{{ m.title }} · {{ project_name }} · {{ tmpl.name }}</div>
+  </div>
+  <div class="actions">
+    <button class="btn" id="save-top">保存纪要</button>
+    <a class="btn ghost" href="/m/{{ m.uid }}">取消</a>
+  </div>
+</div>
+
+<div class="notice">
+  只修改纪要正文、待办和待定事项，不会改变逐字稿与原始音频。保存后会同步刷新静态归档；
+  智能关联分析会重置，可在详情页点“重新分析关联”重新生成。
+</div>
+
+<textarea id="initial-data" style="display:none">{{ initial_json }}</textarea>
+<div id="editor"></div>
+
+<div class="toolbar" style="margin-top:16px">
+  <button class="btn" id="save-bottom">保存纪要</button>
+  <span id="save-status" class="muted"></span>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+}[c]));
+
+const state = JSON.parse($("initial-data").value);
+state.topics = state.topics || [];
+state.decisions = state.decisions || [];
+state.actions = state.actions || [];
+state.open_issues = state.open_issues || [];
+state.people = state.people || [];
+state.custom_sections = state.custom_sections || [];
+
+// 模板中的自定义模块与已有内容取并集，保证不会丢掉未展示的模块。
+const customSections = [];
+const seenSections = new Set();
+(state.template_sections || []).forEach(section => {
+  const existing = state.custom_sections.find(item => item.key === section.key);
+  customSections.push({
+    key: section.key,
+    title: section.title,
+    items: existing ? (existing.items || []) : []
+  });
+  seenSections.add(section.key);
+});
+state.custom_sections.forEach(section => {
+  if (!seenSections.has(section.key)) {
+    customSections.push({
+      key: section.key,
+      title: section.title || section.key,
+      items: section.items || []
+    });
+  }
+});
+state.custom_sections = customSections;
+
+const idsAttr = (ids) => esc(JSON.stringify(ids || []));
+const parseIds = (row) => {
+  try {
+    const value = JSON.parse(row.dataset.ids || "[]");
+    return Array.isArray(value) ? value : [];
+  } catch (_) {
+    return [];
+  }
+};
+
+function topicRow(item) {
+  return `
+    <div class="edit-row" data-ids="${idsAttr(item.segment_ids)}">
+      <div class="toolbar" style="margin:0 0 6px">
+        <input class="topic-title" placeholder="议题标题" value="${esc(item.title)}"
+               style="flex:1;min-width:200px">
+        <button class="btn danger small" data-remove="topics">删除</button>
+      </div>
+      <div class="field" style="margin:0">
+        <label>要点（每行一条）</label>
+        <textarea class="topic-points" style="min-height:70px">${esc((item.points || []).join("\n"))}</textarea>
+      </div>
+    </div>`;
+}
+
+function decisionRow(item) {
+  return `
+    <div class="edit-row" data-ids="${idsAttr(item.segment_ids)}">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input class="decision-text" placeholder="决定内容" value="${esc(item.text)}"
+               style="flex:1;min-width:220px">
+        <button class="btn danger small" data-remove="decisions">删除</button>
+      </div>
+      <div class="field" style="margin:8px 0 0">
+        <label>原文依据（可选）</label>
+        <input class="decision-quote" value="${esc(item.quote)}" placeholder="逐字稿原句">
+      </div>
+    </div>`;
+}
+
+function actionRow(item) {
+  return `
+    <div class="edit-row" data-ids="${idsAttr(item.segment_ids)}">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input class="action-owner" placeholder="负责人" value="${esc(item.owner)}"
+               style="width:130px">
+        <input class="action-task" placeholder="待办内容" value="${esc(item.task)}"
+               style="flex:1;min-width:220px">
+        <input class="action-due" placeholder="截止时间" value="${esc(item.due)}"
+               style="width:120px">
+        <select class="action-status" style="width:110px">
+          <option value="open" ${item.status === "open" ? "selected" : ""}>待处理</option>
+          <option value="done" ${item.status === "done" ? "selected" : ""}>已完成</option>
+          <option value="cancelled" ${item.status === "cancelled" ? "selected" : ""}>已取消</option>
+        </select>
+        <button class="btn danger small" data-remove="actions">删除</button>
+      </div>
+      <div class="field" style="margin:8px 0 0">
+        <label>原文依据（可选）</label>
+        <input class="action-quote" value="${esc(item.quote)}" placeholder="逐字稿原句">
+      </div>
+    </div>`;
+}
+
+function issueRow(item) {
+  return `
+    <div class="edit-row" data-ids="${idsAttr(item.segment_ids)}">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input class="issue-text" placeholder="待定事项" value="${esc(item.text)}"
+               style="flex:1;min-width:220px">
+        <input class="issue-reason" placeholder="待定原因" value="${esc(item.reason)}"
+               style="width:200px">
+        <button class="btn danger small" data-remove="open_issues">删除</button>
+      </div>
+      <div class="field" style="margin:8px 0 0">
+        <label>原文依据（可选）</label>
+        <input class="issue-quote" value="${esc(item.quote)}" placeholder="逐字稿原句">
+      </div>
+    </div>`;
+}
+
+function personRow(item) {
+  return `
+    <div class="edit-row">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input class="person-name" placeholder="姓名" value="${esc(item.name)}"
+               style="width:160px">
+        <input class="person-role" placeholder="角色 / 单位" value="${esc(item.role)}"
+               style="flex:1;min-width:180px">
+        <button class="btn danger small" data-remove="people">删除</button>
+      </div>
+    </div>`;
+}
+
+function customItemRow(sectionIndex, item) {
+  return `
+    <div class="edit-row" data-ids="${idsAttr(item.segment_ids)}">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input class="custom-text" placeholder="内容" value="${esc(item.text)}"
+               style="flex:1;min-width:220px">
+        <button class="btn danger small" data-remove-item="${sectionIndex}">删除</button>
+      </div>
+      <div class="field" style="margin:8px 0 0">
+        <label>原文依据（可选）</label>
+        <input class="custom-quote" value="${esc(item.quote)}" placeholder="逐字稿原句">
+      </div>
+    </div>`;
+}
+
+function sectionCard(title, key, rows, addLabel) {
+  return `
+    <div class="card">
+      <h2 class="section-title">${esc(title)}</h2>
+      <div id="${key}">${rows || '<p class="muted" style="margin:0">暂无内容</p>'}</div>
+      <div class="toolbar" style="margin:10px 0 0">
+        <button class="btn ghost small" data-add="${key}">${esc(addLabel)}</button>
+      </div>
+    </div>`;
+}
+
+function renderAll() {
+  const editor = $("editor");
+  let html = `
+    <div class="card">
+      <h2 class="section-title">摘要</h2>
+      <div class="field" style="margin:0">
+        <textarea id="summary" style="min-height:110px">${esc(state.summary)}</textarea>
+      </div>
+    </div>`;
+
+  html += sectionCard("议题", "topics",
+    state.topics.map(topicRow).join(""), "添加议题");
+  html += sectionCard("待办事项", "actions",
+    state.actions.map(actionRow).join(""), "添加待办");
+  html += sectionCard("决定事项", "decisions",
+    state.decisions.map(decisionRow).join(""), "添加决定");
+  html += sectionCard("待定事项", "open_issues",
+    state.open_issues.map(issueRow).join(""), "添加待定事项");
+  html += sectionCard("参会人员", "people",
+    state.people.map(personRow).join(""), "添加参会人");
+
+  state.custom_sections.forEach((section, index) => {
+    const rows = section.items.map(item => customItemRow(index, item)).join("");
+    html += `
+      <div class="card">
+        <h2 class="section-title">${esc(section.title)}</h2>
+        <div id="custom-${index}">
+          ${rows || '<p class="muted" style="margin:0">暂无内容</p>'}
+        </div>
+        <div class="toolbar" style="margin:10px 0 0">
+          <button class="btn ghost small" data-add-item="${index}">添加内容</button>
+        </div>
+      </div>`;
+  });
+  editor.innerHTML = html;
+}
+
+function collect() {
+  state.summary = $("summary") ? $("summary").value : "";
+  state.topics = Array.from(document.querySelectorAll("#topics .edit-row")).map(row => ({
+    title: row.querySelector(".topic-title").value.trim(),
+    points: row.querySelector(".topic-points").value.split("\n")
+      .map(text => text.trim()).filter(Boolean),
+    segment_ids: parseIds(row)
+  })).filter(item => item.title);
+
+  state.decisions = Array.from(document.querySelectorAll("#decisions .edit-row")).map(row => ({
+    text: row.querySelector(".decision-text").value.trim(),
+    quote: row.querySelector(".decision-quote").value.trim(),
+    segment_ids: parseIds(row)
+  })).filter(item => item.text);
+
+  state.actions = Array.from(document.querySelectorAll("#actions .edit-row")).map(row => ({
+    owner: row.querySelector(".action-owner").value.trim(),
+    task: row.querySelector(".action-task").value.trim(),
+    due: row.querySelector(".action-due").value.trim(),
+    quote: row.querySelector(".action-quote").value.trim(),
+    status: row.querySelector(".action-status").value,
+    segment_ids: parseIds(row)
+  })).filter(item => item.task);
+
+  state.open_issues = Array.from(document.querySelectorAll("#open_issues .edit-row")).map(row => ({
+    text: row.querySelector(".issue-text").value.trim(),
+    reason: row.querySelector(".issue-reason").value.trim(),
+    quote: row.querySelector(".issue-quote").value.trim(),
+    segment_ids: parseIds(row)
+  })).filter(item => item.text);
+
+  state.people = Array.from(document.querySelectorAll("#people .edit-row")).map(row => ({
+    name: row.querySelector(".person-name").value.trim(),
+    role: row.querySelector(".person-role").value.trim()
+  })).filter(item => item.name);
+
+  state.custom_sections.forEach((section, index) => {
+    const container = document.getElementById("custom-" + index);
+    if (!container) return;
+    section.items = Array.from(container.querySelectorAll(".edit-row")).map(row => ({
+      text: row.querySelector(".custom-text").value.trim(),
+      quote: row.querySelector(".custom-quote").value.trim(),
+      segment_ids: parseIds(row)
+    })).filter(item => item.text);
+  });
+  state.sections = undefined;
+  state.template_sections = undefined;
+  state.custom_sections = state.custom_sections.filter(section =>
+    (section.title || "").trim());
+}
+
+function addRow(kind) {
+  collect();
+  if (kind === "topics") state.topics.push({title: "", points: [], segment_ids: []});
+  if (kind === "decisions") state.decisions.push({text: "", quote: "", segment_ids: []});
+  if (kind === "actions") state.actions.push({owner: "", task: "", due: "", quote: "", status: "open", segment_ids: []});
+  if (kind === "open_issues") state.open_issues.push({text: "", reason: "", quote: "", segment_ids: []});
+  if (kind === "people") state.people.push({name: "", role: ""});
+  renderAll();
+}
+
+function removeRow(kind, index) {
+  collect();
+  const lists = {
+    topics: state.topics,
+    decisions: state.decisions,
+    actions: state.actions,
+    open_issues: state.open_issues,
+    people: state.people
+  };
+  if (lists[kind]) lists[kind].splice(index, 1);
+  renderAll();
+}
+
+$("editor").addEventListener("click", (event) => {
+  const add = event.target.closest("button[data-add]");
+  if (add) {
+    addRow(add.dataset.add);
+    return;
+  }
+  const addItem = event.target.closest("button[data-add-item]");
+  if (addItem) {
+    collect();
+    const index = Number(addItem.dataset.addItem);
+    state.custom_sections[index].items.push({text: "", quote: "", segment_ids: []});
+    renderAll();
+    return;
+  }
+  const remove = event.target.closest("button[data-remove]");
+  if (remove) {
+    const row = remove.closest(".edit-row");
+    const rows = Array.from(row.parentElement.querySelectorAll(".edit-row"));
+    removeRow(remove.dataset.remove, rows.indexOf(row));
+    return;
+  }
+  const removeItem = event.target.closest("button[data-remove-item]");
+  if (removeItem) {
+    collect();
+    const index = Number(removeItem.dataset.removeItem);
+    const row = removeItem.closest(".edit-row");
+    const rows = Array.from(row.parentElement.querySelectorAll(".edit-row"));
+    state.custom_sections[index].items.splice(rows.indexOf(row), 1);
+    renderAll();
+  }
+});
+
+async function save() {
+  collect();
+  if (!state.summary.trim()) {
+    setStatus("请填写摘要", true);
+    return;
+  }
+  setBusy(true);
+  setStatus("正在保存…");
+  try {
+    const resp = await fetch("/api/meetings/{{ m.uid }}/minutes", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(state)
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (_) {}
+    if (resp.ok) {
+      location.href = "/m/{{ m.uid }}";
+      return;
+    }
+    setStatus((data.error && data.error.message) || "保存失败", true);
+  } catch (_) {
+    setStatus("网络请求失败，请稍后重试", true);
+  }
+  setBusy(false);
+}
+
+function setStatus(text, isError = false) {
+  const node = $("save-status");
+  node.textContent = text;
+  node.className = isError ? "error" : "muted";
+}
+
+function setBusy(value) {
+  $("save-top").disabled = value;
+  $("save-bottom").disabled = value;
+}
+
+$("save-top").addEventListener("click", save);
+$("save-bottom").addEventListener("click", save);
+renderAll();
+</script>
+{% endblock %}

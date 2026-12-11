@@ -10,7 +10,8 @@ FIELDS = {
     "audio_filename", "audio_size", "status", "error_code", "error_msg",
     "retry_count", "next_retry_at", "transcript", "minutes", "closed",
     "asr_seconds", "audio_seconds", "owner_id", "title_auto",
-    "started_at", "finished_at", "heartbeat_at",
+    "started_at", "finished_at", "heartbeat_at", "relation_analysis",
+    "minutes_edited_at",
 }
 
 
