@@ -183,15 +183,19 @@
 
 {% if relations %}
 <div class="card">
-  <h2 class="section-title">与以往会议的关联</h2>
-  {% for item in relations %}
-  <div style="margin-bottom:14px">
-    <strong>{{ '上次待办未落实' if item.kind == 'pending_carryover' else '议题重复' }}</strong>
-    <div>{{ item.detail }}</div>
-    <blockquote>{{ item.quote }}</blockquote>
-    <a href="/m/{{ item.target_uid }}">{{ item.target_title }} · {{ item.target_time }}</a>
-  </div>
-  {% endfor %}
+  <details class="transcript">
+    <summary data-tip="与以往会议的关联默认折叠，点击展开">与以往会议的关联（{{ relations|length }} 条）</summary>
+    <div style="margin-top:14px">
+      {% for item in relations %}
+      <div style="margin-bottom:14px">
+        <strong>{{ '上次待办未落实' if item.kind == 'pending_carryover' else '议题重复' }}</strong>
+        <div>{{ item.detail }}</div>
+        <blockquote>{{ item.quote }}</blockquote>
+        <a href="/m/{{ item.target_uid }}">{{ item.target_title }} · {{ item.target_time }}</a>
+      </div>
+      {% endfor %}
+    </div>
+  </details>
 </div>
 {% endif %}
 

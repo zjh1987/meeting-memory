@@ -3,7 +3,8 @@ import json
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from app.storage import action_repo, db, meeting_repo, project_repo
+from app.storage import (action_repo, db, meeting_repo, project_repo,
+                         relation_repo)
 
 
 def _seed(cfg, status="done"):
@@ -45,6 +46,29 @@ def test_meeting_page_renders_minutes_and_transcript(cfg):
         assert "本次会议讨论了进度。" in html
         assert "今天过一下进度。" in html
         assert "返回列表" in html
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_relations_section_is_collapsed(cfg):
+    mid = _seed(cfg)
+    conn = db.connect(cfg.db_path)
+    try:
+        pid = project_repo.ensure_project(conn, "项目A")
+        previous = meeting_repo.create(
+            conn, uid="20261120-100000-prev", title="上次进度会",
+            project_id=pid, recorded_at="2026-11-20 10:00:00",
+            audio_filename="prev.m4a", status="done")
+        relation_repo.replace(conn, mid, [{
+            "target_id": previous, "kind": "topic_repeat",
+            "detail": "上次也讨论过进度", "quote": "进度"}])
+    finally:
+        conn.close()
+    client = _client(cfg)
+    try:
+        html = client.get("/m/20261121-100000-abcd").text
+        assert "与以往会议的关联（1 条）" in html
+        assert html.count('<details class="transcript">') == 2
     finally:
         client.__exit__(None, None, None)
 
