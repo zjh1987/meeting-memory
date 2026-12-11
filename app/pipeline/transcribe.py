@@ -5,7 +5,9 @@ from app.providers.errors import ProviderError
 
 
 def run(cfg: Config, meeting: dict, asr_settings: dict | None = None,
-        max_duration_min: int | None = None) -> list[dict]:
+        max_duration_min: int | None = None
+        ) -> tuple[list[dict], dict[int, list[float]]]:
+    """返回 (逐字稿片段, 每个说话人聚类的声纹中心)。"""
     audio = cfg.ready_dir / meeting["audio_filename"]
     if not audio.exists():
         audio = cfg.archive_dir / meeting["audio_filename"]
@@ -30,6 +32,7 @@ def run(cfg: Config, meeting: dict, asr_settings: dict | None = None,
     else:
         segments = provider.transcribe(audio)
 
+    centers = getattr(provider, "last_speaker_centers", {}) or {}
     for index, segment in enumerate(segments):
         segment["idx"] = index
-    return segments
+    return segments, centers

@@ -378,6 +378,117 @@ def test_windows_release_upload_and_public_download(cfg):
     assert empty.status_code == 400
 
 
+def test_speaker_voiceprint_admin_api(cfg, monkeypatch):
+    monkeypatch.setattr(
+        "app.pipeline.media.to_wav",
+        lambda source, target: (target.write_bytes(b"wav"), target)[1])
+    monkeypatch.setattr("app.pipeline.media.wav_duration_sec",
+                        lambda path: 6.0)
+    monkeypatch.setattr("app.services.voiceprints.extract_embedding",
+                        lambda *args, **kwargs: [1.0, 0.0, 0.0])
+    client = _client(cfg)
+    assert 'id="vp-list"' in client.get("/voiceprints").text
+
+    created = client.post(
+        "/api/speakers", data={"name": "张敏"},
+        files=[("samples", ("a.wav", b"fake", "audio/wav"))])
+    assert created.status_code == 200, created.text
+    profile_id = created.json()["id"]
+
+    listed = client.get("/api/speakers").json()
+    assert listed["items"][0]["name"] == "张敏"
+    assert listed["items"][0]["sample_count"] == 1
+    assert listed["items"][0]["duration_sec"] == 6.0
+    assert listed["threshold"] == 0.55
+
+    duplicate = client.post(
+        "/api/speakers", data={"name": "张敏"},
+        files=[("samples", ("b.wav", b"fake", "audio/wav"))])
+    assert duplicate.status_code == 200, duplicate.text
+    assert duplicate.json()["created"] is False
+    assert duplicate.json()["id"] == profile_id
+    bad_ext = client.post(
+        "/api/speakers", data={"name": "李工"},
+        files=[("samples", ("b.txt", b"fake", "text/plain"))])
+    assert bad_ext.status_code == 400
+
+    assert client.put(f"/api/speakers/{profile_id}",
+                      json={"name": "张敏（产品）"}).status_code == 200
+    added = client.post(
+        f"/api/speakers/{profile_id}/samples",
+        files={"file": ("c.wav", b"fake", "audio/wav")})
+    assert added.status_code == 200, added.text
+
+    conn = db.connect(cfg.db_path)
+    try:
+        sample_ids = [row["id"] for row in conn.execute(
+            "SELECT id FROM speaker_sample WHERE profile_id=?",
+            (profile_id,)).fetchall()]
+    finally:
+        conn.close()
+    assert len(sample_ids) == 3
+    assert client.delete(
+        f"/api/speakers/{profile_id}/samples/{sample_ids[0]}"
+    ).status_code == 200
+
+    saved = client.post("/api/speakers/settings",
+                        json={"enabled": False, "threshold": 0.7})
+    assert saved.status_code == 200
+    assert saved.json() == {"ok": True, "enabled": False, "threshold": 0.7}
+
+    assert client.delete(f"/api/speakers/{profile_id}").status_code == 200
+    assert client.get("/api/speakers").json()["items"] == []
+
+
+def test_member_can_enroll_and_manage_own_voiceprint(cfg, monkeypatch):
+    monkeypatch.setattr(
+        "app.pipeline.media.to_wav",
+        lambda source, target: (target.write_bytes(b"wav"), target)[1])
+    monkeypatch.setattr("app.pipeline.media.wav_duration_sec",
+                        lambda path: 6.0)
+    monkeypatch.setattr("app.services.voiceprints.extract_embedding",
+                        lambda *args, **kwargs: [0.0, 1.0, 0.0])
+    admin = _client(cfg)
+    created_user = admin.post("/api/admin/users", json={
+        "username": "member1", "display_name": "成员一",
+        "password": "member-pass", "role": "member"})
+    assert created_user.status_code == 200, created_user.text
+
+    member = TestClient(create_app(cfg, start_threads=False))
+    member.post("/login", data={"username": "member1",
+                                "password": "member-pass"})
+    assert member.get("/voiceprints").status_code == 200
+    passage = member.get("/api/speakers/passage").json()
+    assert passage["title"] and passage["text"]
+
+    created = member.post(
+        "/api/speakers", data={"name": "李工"},
+        files=[("samples", ("a.wav", b"fake", "audio/wav"))])
+    assert created.status_code == 200, created.text
+    profile_id = created.json()["id"]
+    item = member.get("/api/speakers").json()["items"][0]
+    assert item["mine"] is True
+    assert item["can_manage"] is True
+    assert member.post("/api/speakers/settings",
+                       json={"threshold": 0.6}).status_code == 403
+
+    admin_profile = admin.post(
+        "/api/speakers", data={"name": "张敏"},
+        files=[("samples", ("b.wav", b"fake", "audio/wav"))]).json()["id"]
+    assert member.put(f"/api/speakers/{admin_profile}",
+                      json={"name": "冒充"}).status_code == 403
+    assert member.delete(f"/api/speakers/{admin_profile}").status_code == 403
+    assert member.post(
+        f"/api/speakers/{admin_profile}/samples",
+        files={"file": ("c.wav", b"fake", "audio/wav")}).status_code == 403
+    assert member.post(
+        "/api/speakers", data={"name": "张敏"},
+        files=[("samples", ("d.wav", b"fake", "audio/wav"))]).status_code == 400
+
+    assert admin.put(f"/api/speakers/{profile_id}",
+                     json={"name": "李工（研发）"}).status_code == 200
+
+
 def test_static_archive_is_served_inside_app(cfg):
     (cfg.site_dir / "index.html").write_text("<html>归档首页</html>",
                                              encoding="utf-8")

@@ -83,6 +83,8 @@ class FunAsrProvider:
         self.speaker_threshold = float(
             options.get("speaker_threshold", cfg.speaker_threshold))
         self._model = None
+        # 每个说话人聚类的 CAM++ 中心向量，供声纹库匹配使用。
+        self.last_speaker_centers: dict[int, list[float]] = {}
 
     def _load(self):
         if self._model is not None:
@@ -126,11 +128,13 @@ class FunAsrProvider:
 
     def transcribe(self, audio_path: Path) -> list[dict]:
         model = self._load()
+        self.last_speaker_centers = {}
         try:
             result = model.generate(
                 input=str(audio_path),
                 hotword=self._hotwords(),
                 sentence_timestamp=True,
+                return_spk_center=True,
             )
         except Exception as exc:
             traceback.print_exc()
@@ -140,22 +144,28 @@ class FunAsrProvider:
             return []
 
         item = result[0]
+        centers = item.get("spk_embedding_center")
+        if centers is not None:
+            self.last_speaker_centers = {
+                index: [float(value) for value in row]
+                for index, row in enumerate(centers)}
         segments: list[dict] = []
         for sentence in item.get("sentence_info") or []:
             text = (sentence.get("text") or "").strip()
             if not text:
                 continue
-            speaker = int(sentence.get("spk", 0)) + 1
+            spk = int(sentence.get("spk", 0))
             segments.append({
                 "idx": len(segments),
                 "start": round(float(sentence.get("start", 0)) / 1000.0, 2),
                 "end": round(float(sentence.get("end", 0)) / 1000.0, 2),
-                "speaker": f"说话人{speaker}",
+                "speaker": f"说话人{spk + 1}",
+                "spk": spk,
                 "text": text,
             })
         if not segments:
             text = (item.get("text") or "").strip()
             if text:
                 segments.append({"idx": 0, "start": 0.0, "end": 0.0,
-                                 "speaker": "说话人1", "text": text})
+                                 "speaker": "说话人1", "spk": 0, "text": text})
         return segments

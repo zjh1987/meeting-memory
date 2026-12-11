@@ -110,6 +110,12 @@ def meeting_page(request: Request, uid: str):
     ))
 
 
+@router.get("/voiceprints", response_class=HTMLResponse)
+def voiceprints_page(request: Request):
+    return HTMLResponse(render.render(
+        "voiceprints.html", standalone=False, user=request.state.user))
+
+
 @router.get("/admin", response_class=HTMLResponse)
 def admin_page(request: Request):
     return HTMLResponse(render.render(

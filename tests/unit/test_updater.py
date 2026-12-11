@@ -51,13 +51,13 @@ def test_check_for_update(monkeypatch):
     def fake_get(url, **kwargs):
         captured["url"] = url
         return FakeResponse(payload={
-            "available": True, "version_name": "1.2.1", "notes": "修复问题",
+            "available": True, "version_name": "1.2.2", "notes": "修复问题",
             "size": 12, "sha256": "abc", "url": "/downloads/new.exe"})
 
     monkeypatch.setattr(updater.requests, "get", fake_get)
     info = updater.check_for_update("http://example.com/", False)
     assert info is not None
-    assert info.version == "1.2.1"
+    assert info.version == "1.2.2"
     assert info.url == "/downloads/new.exe"
     assert captured["url"] == "http://example.com/api/app/windows/latest"
 

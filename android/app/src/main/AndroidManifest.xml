@@ -45,6 +45,11 @@
             android:name=".ui.MeetingDetailActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".ui.VoiceprintActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".recording.RecordingService"
             android:exported="false"

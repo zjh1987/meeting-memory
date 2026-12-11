@@ -1,0 +1,387 @@
+{% extends "base.html" %}
+{% block title %}声纹库 · 会议记忆{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>声纹库</h1>
+    <div class="sub">登记声音样本后，录音转写会自动把“说话人1/2…”替换成对应姓名</div>
+  </div>
+  <a class="btn ghost small" href="/" data-tip="返回会议列表">返回概览</a>
+</div>
+
+{% if user and user.role == "admin" %}
+<div class="card">
+  <div class="toolbar">
+    <label style="display:flex;align-items:center;gap:6px">
+      <input type="checkbox" id="spk-enabled" style="width:auto"> 启用说话人识别
+    </label>
+    <label style="display:flex;align-items:center;gap:6px">
+      匹配阈值
+      <input id="spk-threshold" type="number" step="0.01" min="0" max="1"
+             style="width:90px">
+    </label>
+    <button class="btn ghost small" id="spk-save-settings">保存设置</button>
+    <span id="spk-settings-status" class="muted"></span>
+  </div>
+  <p class="muted" style="margin:0">
+    阈值越高越严格，建议 0.50 到 0.65。误认时调高，漏认时调低。
+  </p>
+</div>
+{% endif %}
+
+<div class="card" style="margin-top:16px">
+  <h2 class="section-title">登记新声纹</h2>
+  <p class="muted" style="margin-top:-6px">
+    填写姓名后照着下面的文字朗读，录 2-3 段效果最好。登记后，后续录音里这位发言人的
+    “说话人N”会显示为姓名，纪要也能直接体现是谁在发言。
+  </p>
+  <div class="field">
+    <label>姓名</label>
+    <input id="vp-name" maxlength="40" placeholder="例如：张敏">
+  </div>
+
+  <div class="notice" id="vp-http-note" style="display:none;margin-bottom:14px">
+    当前是 HTTP 访问，浏览器禁止网页调用麦克风。你可以直接在上方上传录音文件，
+    或使用手机 App / Windows 客户端里的“声纹登记”直接录音。
+  </div>
+
+  <div class="field">
+    <label>朗读文本</label>
+    <blockquote id="vp-passage" style="margin:0;font-size:15px;line-height:1.9">
+      正在加载朗读文本…
+    </blockquote>
+  </div>
+  <div class="toolbar">
+    <button class="btn" id="vp-record" data-tip="点击后照着朗读文本读一遍">开始录音</button>
+    <button class="btn ghost" id="vp-stop" disabled>停止</button>
+    <span id="vp-timer" class="muted">0.0 秒</span>
+    <span id="vp-rec-status" class="muted"></span>
+  </div>
+  <div id="vp-takes" style="margin-top:10px"></div>
+
+  <div class="field" style="margin-top:16px">
+    <label>或上传已有的声音文件（可多选）</label>
+    <input type="file" id="vp-files" multiple
+           accept=".m4a,.mp3,.wav,.opus,.aac,.amr,.flac,.webm,.ogg,audio/*">
+    <div class="hint">每段 5-30 秒，只有一个人在说话，尽量无背景音乐和杂音。</div>
+  </div>
+  <div class="toolbar">
+    <button class="btn" id="vp-submit" data-tip="保存后立即生效">保存声纹</button>
+    <span id="vp-status" class="muted"></span>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h2 class="section-title">已登记声纹</h2>
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr><th>姓名</th><th>样本</th><th>总时长</th><th>更新时间</th>
+            <th style="text-align:right">操作</th></tr>
+      </thead>
+      <tbody id="vp-list"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+}[c]));
+
+async function api(path, options = {}) {
+  const resp = await fetch(path, {
+    headers: {"Content-Type": "application/json"}, ...options
+  });
+  let data = {};
+  try { data = await resp.json(); } catch (_) {}
+  if (!resp.ok) {
+    throw new Error((data.error && data.error.message) || ("请求失败 " + resp.status));
+  }
+  return data;
+}
+
+async function uploadForm(path, form) {
+  const resp = await fetch(path, {method: "POST", body: form});
+  let data = {};
+  try { data = await resp.json(); } catch (_) {}
+  if (!resp.ok) {
+    throw new Error((data.error && data.error.message) || ("请求失败 " + resp.status));
+  }
+  return data;
+}
+
+function setStatus(id, text, isError = false) {
+  const node = $(id);
+  node.textContent = text;
+  node.className = isError ? "error" : "ok";
+}
+
+const FALLBACK_PASSAGE =
+  "在清晨的阳光下，我们沿着河边慢慢走着，聊起最近的工作和生活。" +
+  "天气不冷不热，远处传来孩子们的笑声，大家的心情都很轻松。" +
+  "声音是每个人独有的名片。无论是会议室里的讨论，还是电话中的问候，" +
+  "熟悉的声音总能让人立刻想起对方。现在，请用平时说话的语速和音量，" +
+  "把这段话自然、完整、清楚地读一遍。";
+
+let maxSeconds = 40;
+let takes = [];
+let mediaRecorder = null;
+let recorderStream = null;
+let recorderChunks = [];
+let recordStartedAt = 0;
+let recordTimer = null;
+let profiles = [];
+
+const canRecord = !!(window.isSecureContext && navigator.mediaDevices
+  && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+if (!canRecord) {
+  $("vp-http-note").style.display = "block";
+  $("vp-record").disabled = true;
+}
+
+function pickMime() {
+  const candidates = ["audio/webm;codecs=opus", "audio/webm",
+                      "audio/mp4", "audio/ogg;codecs=opus"];
+  return candidates.find(type => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function updateTimer() {
+  const seconds = (performance.now() - recordStartedAt) / 1000;
+  $("vp-timer").textContent = seconds.toFixed(1) + " 秒";
+  if (seconds >= maxSeconds) {
+    stopRecording();
+  }
+}
+
+async function startRecording() {
+  if (!canRecord) return;
+  try {
+    recorderStream = await navigator.mediaDevices.getUserMedia({
+      audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}
+    });
+  } catch (err) {
+    setStatus("vp-rec-status", "无法使用麦克风：" + err.message, true);
+    return;
+  }
+  recorderChunks = [];
+  const mime = pickMime();
+  mediaRecorder = mime
+    ? new MediaRecorder(recorderStream, {mimeType: mime})
+    : new MediaRecorder(recorderStream);
+  mediaRecorder.ondataavailable = event => {
+    if (event.data && event.data.size) recorderChunks.push(event.data);
+  };
+  mediaRecorder.onstop = finishRecording;
+  recordStartedAt = performance.now();
+  mediaRecorder.start();
+  recordTimer = setInterval(updateTimer, 100);
+  $("vp-record").disabled = true;
+  $("vp-stop").disabled = false;
+  setStatus("vp-rec-status", "正在录音，请照着文字朗读");
+}
+
+function stopRecording() {
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    mediaRecorder.stop();
+  }
+}
+
+function finishRecording() {
+  clearInterval(recordTimer);
+  if (recorderStream) {
+    recorderStream.getTracks().forEach(track => track.stop());
+    recorderStream = null;
+  }
+  $("vp-record").disabled = !canRecord;
+  $("vp-stop").disabled = true;
+  const seconds = (performance.now() - recordStartedAt) / 1000;
+  const type = (mediaRecorder && mediaRecorder.mimeType) || "audio/webm";
+  const blob = new Blob(recorderChunks, {type});
+  const ext = type.indexOf("mp4") >= 0 ? ".m4a"
+    : type.indexOf("ogg") >= 0 ? ".ogg" : ".webm";
+  if (seconds < 1 || !blob.size) {
+    setStatus("vp-rec-status", "录音太短，请至少朗读 1 秒", true);
+    return;
+  }
+  takes.push({blob, ext, seconds, url: URL.createObjectURL(blob)});
+  $("vp-timer").textContent = seconds.toFixed(1) + " 秒";
+  setStatus("vp-rec-status", "已录制 1 段，可继续录音或直接保存");
+  renderTakes();
+}
+
+function renderTakes() {
+  $("vp-takes").innerHTML = takes.map((take, index) => `
+    <div class="toolbar" style="margin:6px 0">
+      <audio controls src="${take.url}" style="height:34px"></audio>
+      <span class="muted">第 ${index + 1} 段 · ${take.seconds.toFixed(1)} 秒</span>
+      <button class="btn danger small" data-take="${index}">删除</button>
+    </div>`).join("");
+}
+
+$("vp-takes").addEventListener("click", event => {
+  const button = event.target.closest("button[data-take]");
+  if (!button) return;
+  const index = Number(button.dataset.take);
+  const take = takes[index];
+  if (take) URL.revokeObjectURL(take.url);
+  takes.splice(index, 1);
+  renderTakes();
+});
+
+$("vp-record").addEventListener("click", startRecording);
+$("vp-stop").addEventListener("click", stopRecording);
+
+$("vp-submit").addEventListener("click", async () => {
+  const name = $("vp-name").value.trim();
+  const files = $("vp-files").files;
+  if (!name) {
+    setStatus("vp-status", "请先填写姓名", true);
+    return;
+  }
+  if (!takes.length && !files.length) {
+    setStatus("vp-status", "请先录音或选择声音文件", true);
+    return;
+  }
+  const form = new FormData();
+  form.append("name", name);
+  takes.forEach((take, index) => {
+    form.append("samples", take.blob,
+                `voiceprint-${index + 1}${take.ext}`);
+  });
+  for (const file of files) form.append("samples", file);
+  setStatus("vp-status", "正在提取声纹，请稍候…");
+  $("vp-submit").disabled = true;
+  try {
+    const data = await uploadForm("/api/speakers", form);
+    const failed = data.errors && data.errors.length
+      ? `，${data.errors.length} 段未通过：${data.errors[0]}` : "";
+    const action = data.created === false ? "已为" : "已登记";
+    setStatus("vp-status",
+              `${action}“${name}”保存 ${data.saved} 段样本${failed}`);
+    takes.forEach(take => URL.revokeObjectURL(take.url));
+    takes = [];
+    renderTakes();
+    $("vp-name").value = "";
+    $("vp-files").value = "";
+    $("vp-timer").textContent = "0.0 秒";
+    await loadProfiles();
+  } catch (err) {
+    setStatus("vp-status", err.message, true);
+  } finally {
+    $("vp-submit").disabled = false;
+  }
+});
+
+function renderProfiles(items) {
+  profiles = items || [];
+  $("vp-list").innerHTML = profiles.map(item => `
+    <tr>
+      <td><strong>${esc(item.name)}</strong>${item.mine
+        ? ' <span class="chip">我登记的</span>' : ""}</td>
+      <td>${item.sample_count} 段</td>
+      <td>${item.duration_sec} 秒</td>
+      <td class="muted">${esc(item.updated_at)}</td>
+      <td style="text-align:right;white-space:nowrap">
+        ${item.can_manage
+          ? `<button class="btn ghost small" data-vp-add="${item.id}">追加样本</button>
+             <button class="btn ghost small" data-vp-rename="${item.id}">改名</button>
+             <button class="btn danger small" data-vp-delete="${item.id}">删除</button>`
+          : '<span class="muted">仅创建人或管理员可维护</span>'}
+      </td>
+    </tr>`).join("") ||
+    '<tr><td colspan="5" class="muted">声纹库为空，请在上方登记。</td></tr>';
+}
+
+async function loadProfiles() {
+  const data = await api("/api/speakers");
+  if ($("spk-enabled")) {
+    $("spk-enabled").checked = !!data.enabled;
+    $("spk-threshold").value = data.threshold;
+  }
+  renderProfiles(data.items);
+}
+
+function pickSample(callback) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".m4a,.mp3,.wav,.opus,.aac,.amr,.flac,.webm,.ogg,audio/*";
+  input.onchange = () => {
+    if (input.files && input.files[0]) callback(input.files[0]);
+  };
+  input.click();
+}
+
+$("vp-list").addEventListener("click", async event => {
+  const addButton = event.target.closest("button[data-vp-add]");
+  if (addButton) {
+    const id = Number(addButton.dataset.vpAdd);
+    pickSample(async file => {
+      const form = new FormData();
+      form.append("file", file);
+      setStatus("vp-status", "正在提取声纹…");
+      try {
+        await uploadForm(`/api/speakers/${id}/samples`, form);
+        setStatus("vp-status", "已追加 1 段样本");
+        await loadProfiles();
+      } catch (err) { setStatus("vp-status", err.message, true); }
+    });
+    return;
+  }
+  const renameButton = event.target.closest("button[data-vp-rename]");
+  if (renameButton) {
+    const id = Number(renameButton.dataset.vpRename);
+    const item = profiles.find(row => row.id === id);
+    const name = prompt("修改姓名", item ? item.name : "");
+    if (!name) return;
+    try {
+      await api(`/api/speakers/${id}`, {
+        method: "PUT", body: JSON.stringify({name: name.trim()})
+      });
+      setStatus("vp-status", "姓名已更新");
+      await loadProfiles();
+    } catch (err) { setStatus("vp-status", err.message, true); }
+    return;
+  }
+  const deleteButton = event.target.closest("button[data-vp-delete]");
+  if (deleteButton) {
+    const id = Number(deleteButton.dataset.vpDelete);
+    const item = profiles.find(row => row.id === id);
+    if (!confirm(`删除“${item ? item.name : ""}”的声纹及全部样本？`)) return;
+    try {
+      await api(`/api/speakers/${id}`, {method: "DELETE"});
+      setStatus("vp-status", "已删除");
+      await loadProfiles();
+    } catch (err) { setStatus("vp-status", err.message, true); }
+  }
+});
+
+if ($("spk-save-settings")) {
+  $("spk-save-settings").addEventListener("click", async () => {
+    try {
+      const data = await api("/api/speakers/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          enabled: $("spk-enabled").checked,
+          threshold: Number($("spk-threshold").value)
+        })
+      });
+      $("spk-threshold").value = data.threshold;
+      setStatus("spk-settings-status", data.enabled ? "已启用" : "已停用");
+    } catch (err) {
+      setStatus("spk-settings-status", err.message, true);
+    }
+  });
+}
+
+api("/api/speakers/passage").then(data => {
+  $("vp-passage").textContent = data.text || FALLBACK_PASSAGE;
+  maxSeconds = data.max_seconds || maxSeconds;
+}).catch(() => {
+  $("vp-passage").textContent = FALLBACK_PASSAGE;
+});
+
+loadProfiles().catch(err => setStatus("vp-status", err.message, true));
+</script>
+{% endblock %}

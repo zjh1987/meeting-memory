@@ -103,6 +103,8 @@ public class SettingsFragment extends Fragment {
             prefs.setKeepDays(value);
         }));
 
+        binding.btnVoiceprint.setOnClickListener(v -> startActivity(
+                new Intent(requireContext(), VoiceprintActivity.class)));
         binding.btnTest.setOnClickListener(v -> testConnection());
         binding.btnUpdate.setOnClickListener(v ->
                 UpdatePrompt.check(requireActivity(), true));

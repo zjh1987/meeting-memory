@@ -15,6 +15,7 @@ from app.pipeline import (archive, minutes as minutes_pipeline, quality,
 from app.pipeline.minutes import MinutesValidationError
 from app.providers.errors import ProviderError
 from app.services import settings as settings_service
+from app.services import voiceprints
 from app.storage import action_repo, db, meeting_repo, relation_repo
 from app.web import context, render
 
@@ -82,6 +83,22 @@ def _drop_short_meeting(cfg: Config, conn, meeting: dict, reason: str) -> None:
         traceback.print_exc()
 
 
+def _apply_voiceprints(conn, segments: list[dict],
+                       centers: dict[int, list[float]]) -> None:
+    """用已登记的声纹把“说话人N”替换为姓名；失败不影响转写主流程。"""
+    if not segments or not centers:
+        return
+    try:
+        names = voiceprints.identify(conn, centers)
+    except Exception:
+        traceback.print_exc()
+        return
+    for segment in segments:
+        name = names.get(segment.get("spk"))
+        if name:
+            segment["speaker"] = name
+
+
 def _process(cfg: Config, conn, meeting: dict) -> None:
     stage = state.resume_stage(meeting["transcript"], meeting["minutes"])
     log_event("info", "stage", uid=meeting["uid"], stage=stage)
@@ -92,8 +109,9 @@ def _process(cfg: Config, conn, meeting: dict) -> None:
 
     if stage == "transcribe":
         started = time.perf_counter()
-        segments = transcribe.run(cfg, meeting, asr_options,
-                                  asr_options["max_duration_min"])
+        segments, centers = transcribe.run(
+            cfg, meeting, asr_options, asr_options["max_duration_min"])
+        _apply_voiceprints(conn, segments, centers)
         skipped, reason = quality.analyze(segments or [])
         if skipped:
             _drop_short_meeting(cfg, conn, meeting, reason)

@@ -26,6 +26,7 @@ from config import (AppConfig, clear_session, load_config, load_session,
                     logs_dir, recordings_dir, save_config, save_session)
 from recorder import (RecorderError, WavRecorder, default_device_key,
                       list_input_devices, repair_wav)
+from voiceprint import VoiceprintDialog
 
 APP_TITLE = "会议记忆录音端"
 BG = "#F2F2F7"
@@ -222,6 +223,7 @@ class RecorderApp:
         self.closing = False
         self.tray = None
         self.mini: MiniRecorder | None = None
+        self.voiceprint_dialog = None
         self._tray_notified = False
         self.update_checking = False
         self.update_downloading = False
@@ -290,6 +292,12 @@ class RecorderApp:
         self.account_label = ctk.CTkLabel(
             self.account_box, text="", text_color=MUTED, font=self.font_small)
         self.account_label.pack(side="left", padx=(0, 6))
+        self.voiceprint_btn = ctk.CTkButton(
+            self.account_box, text="声纹", width=44, height=26,
+            corner_radius=8, fg_color="transparent", text_color=BLUE,
+            hover_color=SEPARATOR, font=self.font_small,
+            command=self.open_voiceprints)
+        self.voiceprint_btn.pack(side="left", padx=(0, 6))
         self.refresh_btn = ctk.CTkButton(
             self.account_box, text="刷新", width=36, height=26,
             corner_radius=8, fg_color="transparent", text_color=BLUE,
@@ -770,7 +778,27 @@ class RecorderApp:
         self.scan_pending()
         self.root.after(500, self._auto_upload_pending)
 
+    def open_voiceprints(self) -> None:
+        if not self.logged_in or self.api is None:
+            self._show_login()
+            return
+        if self.root.state() == "withdrawn":
+            self.show_window()
+        dialog = self.voiceprint_dialog
+        if dialog is not None:
+            try:
+                dialog.window.deiconify()
+                dialog.window.lift()
+                dialog.window.focus_force()
+                return
+            except Exception:
+                self.voiceprint_dialog = None
+        self.voiceprint_dialog = VoiceprintDialog(self)
+
     def logout(self) -> None:
+        if self.voiceprint_dialog is not None:
+            self.voiceprint_dialog.close()
+            self.voiceprint_dialog = None
         if self.recorder.active:
             messagebox.showwarning(APP_TITLE, "正在录音，请先结束录音后再退出登录。",
                                    parent=self.root)
@@ -1317,6 +1345,8 @@ class RecorderApp:
                 pystray.MenuItem("结束并上传",
                                  lambda: self.post(self._tray_stop)),
                 pystray.Menu.SEPARATOR,
+                pystray.MenuItem("声纹登记",
+                                 lambda: self.post(self.open_voiceprints)),
                 pystray.MenuItem("检查更新",
                                  lambda: self.post(self._manual_check_update)),
                 pystray.MenuItem("退出", lambda: self.post(self.request_quit)),
@@ -1420,6 +1450,9 @@ class RecorderApp:
     def _shutdown_app(self) -> None:
         self._save_settings()
         self.closing = True
+        if self.voiceprint_dialog is not None:
+            self.voiceprint_dialog.close()
+            self.voiceprint_dialog = None
         if self.mini is not None:
             self.mini.close()
         if self.tray is not None:

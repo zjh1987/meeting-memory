@@ -115,6 +115,30 @@ class ApiClient:
             raise ApiError("上传失败：服务器没有返回会议编号")
         return data
 
+    def passage(self) -> dict:
+        return self._get("/api/speakers/passage")
+
+    def upload_voiceprint(self, name: str, path: str) -> dict:
+        try:
+            with open(path, "rb") as handle:
+                response = self.session.post(
+                    self.base + "/api/speakers",
+                    data={"name": name},
+                    files={"samples": (os.path.basename(path), handle,
+                                       "audio/wav")},
+                    timeout=(10, 300),
+                )
+        except requests.RequestException as exc:
+            raise ApiError(friendly_network_error(exc)) from exc
+        if response.status_code == 401:
+            raise ApiError("登录已过期，请重新登录", 401)
+        if response.status_code >= 400:
+            raise ApiError(self._error_message(response), response.status_code)
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ApiError("服务器返回了无法识别的内容") from exc
+
     def _get(self, path: str) -> dict:
         try:
             response = self.session.get(self.base + path, timeout=(8, 30))

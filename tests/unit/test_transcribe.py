@@ -16,9 +16,10 @@ def test_transcribe_stage_writes_file_check(cfg, tmp_path):
     audio.write_bytes(b"x")
     meeting = {"id": 1, "uid": "u1", "audio_filename": audio.name,
                "template_key": "standard"}
-    segments = transcribe.run(cfg, meeting)
+    segments, centers = transcribe.run(cfg, meeting)
     assert len(segments) > 3
     assert segments[0]["start"] == 0.0
+    assert centers == {}
 
 
 def test_transcribe_missing_file_raises(cfg):

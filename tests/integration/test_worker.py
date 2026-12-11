@@ -65,10 +65,10 @@ def test_short_transcript_discards_meeting(cfg, monkeypatch):
     mid = _pending(cfg)
     monkeypatch.setattr(
         "app.pipeline.transcribe.run",
-        lambda *args, **kwargs: [
+        lambda *args, **kwargs: ([
             {"idx": 0, "start": 0.0, "end": 2.0, "speaker": "S1",
              "text": "嗯嗯，好的，谢谢。"},
-        ],
+        ], {}),
     )
     assert worker.process_once(cfg) is True
     conn = db.connect(cfg.db_path)

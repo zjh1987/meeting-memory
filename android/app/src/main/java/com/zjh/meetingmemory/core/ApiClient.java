@@ -175,6 +175,22 @@ public final class ApiClient {
         return client.newCall(request).execute();
     }
 
+    public Response uploadVoiceprint(File file, String name) throws IOException {
+        HttpUrl url = HttpUrl.parse(baseUrl() + "/api/speakers");
+        if (url == null) {
+            throw new IOException("服务器地址无效");
+        }
+        RequestBody fileBody = RequestBody.create(
+                file, MediaType.parse("audio/wav"));
+        MultipartBody body = new MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("name", name)
+                .addFormDataPart("samples", file.getName(), fileBody)
+                .build();
+        Request request = new Request.Builder().url(url).post(body).build();
+        return client.newCall(request).execute();
+    }
+
     public static TestResult testConnection(Context context, String baseUrl,
                                             boolean trustAll) {
         TestResult result = new TestResult();

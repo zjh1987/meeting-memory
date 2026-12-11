@@ -9,7 +9,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-AUDIO_SUFFIXES = {".m4a", ".mp3", ".wav", ".opus", ".aac", ".amr", ".flac"}
+AUDIO_SUFFIXES = {".m4a", ".mp3", ".wav", ".opus", ".aac", ".amr",
+                  ".flac", ".webm", ".ogg"}
 
 
 def sanitize_title(raw: str, fallback: str = "未命名会议") -> str:
