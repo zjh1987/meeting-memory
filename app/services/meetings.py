@@ -5,6 +5,7 @@ import traceback
 
 from app.config import Config
 from app.core.logging import log_event
+from app.services import settings as settings_service
 from app.storage import db, meeting_repo
 
 
@@ -24,7 +25,8 @@ def set_closed(cfg: Config, uid: str, closed: bool) -> dict:
         conn.close()
 
 
-def regenerate_minutes(cfg: Config, uid: str) -> dict:
+def regenerate_minutes(cfg: Config, uid: str,
+                       template_key: str | None = None) -> dict:
     conn = db.connect(cfg.db_path)
     try:
         row = _row(conn, uid)
@@ -35,15 +37,21 @@ def regenerate_minutes(cfg: Config, uid: str) -> dict:
             raise ValueError("会议正在处理中，不能重新生成")
         if not row["transcript"]:
             raise ValueError("该会议还没有逐字稿，无法只重生成纪要")
+        selected = (template_key or row["template_key"] or
+                    settings_service.default_template_key(conn))
+        keys = {item["key"] for item in settings_service.list_templates(conn)}
+        if selected not in keys:
+            raise ValueError("未知的纪要模板")
         conn.execute("DELETE FROM action_item WHERE meeting_id=?", (row["id"],))
         conn.execute("DELETE FROM relation WHERE meeting_id=?", (row["id"],))
         meeting_repo.update_fields(
             conn, row["id"], minutes=None, error_code=None, error_msg=None,
             finished_at=None, started_at=None, heartbeat_at=None,
+            template_key=selected,
         )
         meeting_repo.set_status(conn, row["id"], "pending")
-        log_event("info", "regenerate", uid=uid)
-        return {"uid": uid, "status": "pending"}
+        log_event("info", "regenerate", uid=uid, template=selected)
+        return {"uid": uid, "status": "pending", "template_key": selected}
     finally:
         conn.close()
 

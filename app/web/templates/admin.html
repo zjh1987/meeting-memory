@@ -427,6 +427,26 @@
   </div>
 </div>
 
+<div id="regen-modal"
+     style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.38);z-index:120;align-items:center;justify-content:center">
+  <div class="card" style="width:min(440px,92vw);margin:0">
+    <h3 style="margin:0 0 8px">重新生成纪要</h3>
+    <p class="muted" style="margin-top:0">
+      将保留逐字稿，重新调用大模型生成纪要与关联。选择更合适的模板后，
+      纪要会按该模板的模块和提示词重新组织。
+    </p>
+    <div class="field">
+      <label>纪要模板</label>
+      <select id="regen-template"></select>
+      <div class="hint">只影响本次重新生成，会议将改用所选模板。</div>
+    </div>
+    <div class="toolbar" style="margin-bottom:0">
+      <button class="btn" id="regen-confirm">开始生成</button>
+      <button class="btn ghost" id="regen-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({
@@ -825,21 +845,73 @@ async function loadMeetings() {
       <td class="muted">${esc(m.recorded_at)}</td>
       <td><span class="chip ${m.status === "done" ? "done" : m.status === "failed" ? "failed" : "processing"}">${esc(m.status)}</span></td>
       <td style="white-space:nowrap">
-        <button class="btn ghost small" data-regen="${esc(m.uid)}">重生成</button>
+        <button class="btn ghost small" data-regen="${esc(m.uid)}"
+                data-template="${esc(m.template_key || "")}">重生成</button>
         <button class="btn ghost small" data-close="${esc(m.uid)}" data-closed="${m.closed ? 1 : 0}">${m.closed ? "取消结案" : "结案"}</button>
         <button class="btn danger small" data-remove="${esc(m.uid)}">删除</button>
       </td>
     </tr>`).join("") || '<tr><td colspan="6" class="muted">暂无会议</td></tr>';
 }
+let regenUid = "";
+
+async function openRegenModal(uid, templateKey) {
+  regenUid = uid;
+  if (!templatesCache || !templatesCache.length) {
+    try {
+      const data = await api("/api/admin/templates");
+      templatesCache = data.items || [];
+    } catch (_) {
+      templatesCache = [];
+    }
+  }
+  const select = $("regen-template");
+  select.innerHTML = "";
+  templatesCache.forEach(item => {
+    const option = document.createElement("option");
+    option.value = item.key;
+    option.textContent = item.name + (item.scene ? " · " + item.scene : "");
+    select.appendChild(option);
+  });
+  if (templateKey) select.value = templateKey;
+  if (select.selectedIndex < 0) select.selectedIndex = 0;
+  $("regen-modal").style.display = "flex";
+}
+
+$("regen-cancel").addEventListener("click", () => {
+  $("regen-modal").style.display = "none";
+});
+$("regen-modal").addEventListener("click", (event) => {
+  if (event.target === $("regen-modal")) {
+    $("regen-modal").style.display = "none";
+  }
+});
+$("regen-confirm").addEventListener("click", async () => {
+  if (!regenUid) return;
+  const button = $("regen-confirm");
+  button.disabled = true;
+  try {
+    await api(`/api/admin/meetings/${regenUid}/regenerate`, {
+      method: "POST",
+      body: JSON.stringify({template_key: $("regen-template").value})
+    });
+    $("regen-modal").style.display = "none";
+    setStatus("meetings-status", "已按所选模板重新排队生成纪要");
+    await loadMeetings();
+  } catch (err) {
+    setStatus("meetings-status", err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $("meetings-list").addEventListener("click", async (event) => {
   const regen = event.target.closest("button[data-regen]");
   const close = event.target.closest("button[data-close]");
   const remove = event.target.closest("button[data-remove]");
   try {
     if (regen) {
-      await api(`/api/admin/meetings/${regen.dataset.regen}/regenerate`, {method: "POST"});
-      setStatus("meetings-status", "已重新排队生成纪要");
-      await loadMeetings();
+      openRegenModal(regen.dataset.regen, regen.dataset.template || "");
+      return;
     }
     if (close) {
       await api(`/api/admin/meetings/${close.dataset.close}/close`, {

@@ -355,9 +355,12 @@ def close_meeting(uid: str, request: Request, payload: dict = Body(...)):
 
 
 @router.post("/meetings/{uid}/regenerate")
-def regenerate(uid: str, request: Request):
+def regenerate(uid: str, request: Request,
+               payload: dict | None = Body(default=None)):
+    template_key = str((payload or {}).get("template_key") or "").strip() or None
     try:
-        return meeting_service.regenerate_minutes(request.app.state.cfg, uid)
+        return meeting_service.regenerate_minutes(
+            request.app.state.cfg, uid, template_key)
     except LookupError as exc:
         raise ApiError(404, "not_found", str(exc)) from exc
     except ValueError as exc:

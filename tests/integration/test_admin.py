@@ -118,6 +118,63 @@ def test_close_meeting_excluded_from_relations(cfg):
         conn.close()
 
 
+def test_regenerate_minutes_uses_selected_template(cfg):
+    transcript = json.dumps([
+        {"idx": 0, "start": 0.0, "end": 3.0, "speaker": "张敏",
+         "text": "讨论一下项目进度。"}],
+        ensure_ascii=False)
+    conn = db.connect(cfg.db_path)
+    try:
+        pid = project_repo.ensure_project(conn, "项目A")
+        meeting_repo.create(
+            conn, uid="regen1", title="重新生成", project_id=pid,
+            recorded_at="2026-12-11 10:00:00", audio_filename="regen1.m4a",
+            template_key="standard", status="done")
+        mid = meeting_repo.get_by_uid(conn, "regen1")["id"]
+        meeting_repo.update_fields(
+            conn, mid, transcript=transcript,
+            minutes=json.dumps({"summary": "旧纪要"}, ensure_ascii=False))
+        meeting_repo.create(
+            conn, uid="regen2", title="非法模板", project_id=pid,
+            recorded_at="2026-12-11 11:00:00", audio_filename="regen2.m4a",
+            template_key="standard", status="done")
+        mid2 = meeting_repo.get_by_uid(conn, "regen2")["id"]
+        meeting_repo.update_fields(
+            conn, mid2, transcript=transcript,
+            minutes=json.dumps({"summary": "旧纪要"}, ensure_ascii=False))
+    finally:
+        conn.close()
+
+    client = _client(cfg)
+    page = client.get("/m/regen1")
+    assert 'id="regen-modal"' in page.text
+    assert 'id="regen-template"' in page.text
+    resp = client.post("/api/admin/meetings/regen1/regenerate",
+                       json={"template_key": "report"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["template_key"] == "report"
+    conn = db.connect(cfg.db_path)
+    try:
+        row = meeting_repo.get_by_uid(conn, "regen1")
+        assert row["status"] == "pending"
+        assert row["template_key"] == "report"
+        assert row["minutes"] is None
+    finally:
+        conn.close()
+
+    bad = client.post("/api/admin/meetings/regen2/regenerate",
+                      json={"template_key": "no-such-template"})
+    assert bad.status_code == 409
+    conn = db.connect(cfg.db_path)
+    try:
+        row = meeting_repo.get_by_uid(conn, "regen2")
+        assert row["status"] == "done"
+        assert row["template_key"] == "standard"
+        assert row["minutes"] is not None
+    finally:
+        conn.close()
+
+
 def test_relation_settings_roundtrip(cfg):
     client = _client(cfg)
     resp = client.post("/api/admin/relations", json={

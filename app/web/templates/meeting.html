@@ -30,6 +30,28 @@
   </div>
 </div>
 
+{% if user and user.role == "admin" and finished and transcript and not standalone %}
+<div id="regen-modal"
+     style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.38);z-index:120;align-items:center;justify-content:center">
+  <div class="card" style="width:min(440px,92vw);margin:0">
+    <h3 style="margin:0 0 8px">重新生成纪要</h3>
+    <p class="muted" style="margin-top:0">
+      将保留逐字稿，重新调用大模型生成纪要与关联。选择更合适的模板后，
+      纪要会按该模板的模块和提示词重新组织。
+    </p>
+    <div class="field">
+      <label>纪要模板</label>
+      <select id="regen-template"></select>
+      <div class="hint">只影响本次重新生成，会议将改用所选模板。</div>
+    </div>
+    <div class="toolbar" style="margin-bottom:0">
+      <button class="btn" id="regen-confirm">开始生成</button>
+      <button class="btn ghost" id="regen-cancel">取消</button>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 <div class="card">
   <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
     <div>
@@ -203,12 +225,60 @@ retryButtons.forEach(button => {
   });
 });
 const regenBtn = document.getElementById("regen-btn");
-if (regenBtn) {
+const regenModal = document.getElementById("regen-modal");
+if (regenBtn && regenModal) {
+  const select = document.getElementById("regen-template");
+  const currentKey = "{{ m.template_key }}";
+  let loaded = false;
+
+  const fillTemplates = async () => {
+    if (loaded) return;
+    try {
+      const resp = await fetch("/api/templates");
+      const data = await resp.json();
+      (data.items || []).forEach(item => {
+        const option = document.createElement("option");
+        option.value = item.key;
+        option.textContent = item.name + (item.scene ? " · " + item.scene : "");
+        select.appendChild(option);
+      });
+      loaded = true;
+    } catch (_) {
+      return;
+    }
+    if (currentKey) select.value = currentKey;
+    if (select.selectedIndex < 0) select.selectedIndex = 0;
+  };
+
   regenBtn.addEventListener("click", async () => {
-    if (!confirm("将保留逐字稿，重新调用大模型生成纪要与关联，是否继续？")) return;
-    const resp = await fetch("/api/admin/meetings/{{ m.uid }}/regenerate", {method: "POST"});
-    if (resp.ok) location.reload();
-    else alert((await resp.json()).error.message);
+    await fillTemplates();
+    regenModal.style.display = "flex";
+  });
+  document.getElementById("regen-cancel").addEventListener("click", () => {
+    regenModal.style.display = "none";
+  });
+  regenModal.addEventListener("click", (event) => {
+    if (event.target === regenModal) regenModal.style.display = "none";
+  });
+  document.getElementById("regen-confirm").addEventListener("click", async () => {
+    const button = document.getElementById("regen-confirm");
+    button.disabled = true;
+    try {
+      const resp = await fetch("/api/admin/meetings/{{ m.uid }}/regenerate", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({template_key: select.value})
+      });
+      if (resp.ok) {
+        location.reload();
+        return;
+      }
+      const data = await resp.json();
+      alert((data.error && data.error.message) || "重新生成失败");
+    } catch (_) {
+      alert("网络请求失败，请稍后重试");
+    }
+    button.disabled = false;
   });
 }
 const renameBtn = document.getElementById("rename-btn");
