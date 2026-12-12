@@ -168,52 +168,9 @@
     </div>
   </div>
   <div class="field">
-    <label>展示模块（勾选后可用 ↑ / ↓ 调整顺序）</label>
-    <div class="section-order" id="tpl-sections">
-      <div class="section-order-row" data-key="summary">
-        <label><input type="checkbox" value="summary"> 摘要</label>
-        <span class="moves">
-          <button class="btn ghost small" type="button" data-move="up" data-tip="上移">↑</button>
-          <button class="btn ghost small" type="button" data-move="down" data-tip="下移">↓</button>
-        </span>
-      </div>
-      <div class="section-order-row" data-key="topics">
-        <label><input type="checkbox" value="topics"> 议题</label>
-        <span class="moves">
-          <button class="btn ghost small" type="button" data-move="up" data-tip="上移">↑</button>
-          <button class="btn ghost small" type="button" data-move="down" data-tip="下移">↓</button>
-        </span>
-      </div>
-      <div class="section-order-row" data-key="decisions">
-        <label><input type="checkbox" value="decisions"> 决定事项</label>
-        <span class="moves">
-          <button class="btn ghost small" type="button" data-move="up" data-tip="上移">↑</button>
-          <button class="btn ghost small" type="button" data-move="down" data-tip="下移">↓</button>
-        </span>
-      </div>
-      <div class="section-order-row" data-key="actions">
-        <label><input type="checkbox" value="actions"> 待办事项</label>
-        <span class="moves">
-          <button class="btn ghost small" type="button" data-move="up" data-tip="上移">↑</button>
-          <button class="btn ghost small" type="button" data-move="down" data-tip="下移">↓</button>
-        </span>
-      </div>
-      <div class="section-order-row" data-key="open_issues">
-        <label><input type="checkbox" value="open_issues"> 待定事项</label>
-        <span class="moves">
-          <button class="btn ghost small" type="button" data-move="up" data-tip="上移">↑</button>
-          <button class="btn ghost small" type="button" data-move="down" data-tip="下移">↓</button>
-        </span>
-      </div>
-      <div class="section-order-row" data-key="people">
-        <label><input type="checkbox" value="people"> 参会人员</label>
-        <span class="moves">
-          <button class="btn ghost small" type="button" data-move="up" data-tip="上移">↑</button>
-          <button class="btn ghost small" type="button" data-move="down" data-tip="下移">↓</button>
-        </span>
-      </div>
-    </div>
-    <div class="hint">列表顺序即纪要展示顺序；自定义模块排在固定模块之后，可在下方单独调整。</div>
+    <label>模块顺序与显示（勾选后可用 ↑ / ↓ 调整顺序）</label>
+    <div class="section-order" id="tpl-sections"></div>
+    <div class="hint">固定模块与自定义模块在同一列表中排序；列表顺序即纪要展示顺序。</div>
   </div>
   <div class="field">
     <label>自定义展示模块</label>
@@ -222,7 +179,7 @@
       <button class="btn ghost small" id="tpl-custom-add" type="button"
               data-tip="增加一个自定义卡片，例如风险与依赖">+ 添加模块</button>
     </div>
-    <div class="hint">模块会按顺序展示在固定模块之后，适合风险、客户诉求、关键数据等场景。</div>
+    <div class="hint">填写模块标识与标题后，会出现在上方“模块顺序与显示”列表中；展示位置在上方统一调整。</div>
   </div>
   <div class="field">
     <label>模板提示词（专业性主要来自这里）</label>
@@ -751,9 +708,105 @@ $("hotwords-save").addEventListener("click", async () => {
 });
 
 let templatesCache = [];
+const FIXED_SECTIONS = [
+  ["summary", "摘要"],
+  ["topics", "议题"],
+  ["decisions", "决定事项"],
+  ["actions", "待办事项"],
+  ["open_issues", "待定事项"],
+  ["people", "参会人员"]
+];
+const FIXED_LABELS = {};
+FIXED_SECTIONS.forEach(([key, label]) => { FIXED_LABELS[key] = label; });
+
+function customRows() {
+  return Array.from(document.querySelectorAll("#tpl-custom-list .custom-row"));
+}
+function customDefs() {
+  return customRows().map(row => ({
+    row,
+    key: row.querySelector('[data-role="key"]').value.trim(),
+    title: row.querySelector('[data-role="title"]').value.trim()
+  }));
+}
+function tokenLabel(token) {
+  if (FIXED_LABELS[token]) return FIXED_LABELS[token];
+  if (token.startsWith("custom:")) {
+    const key = token.slice(7);
+    const def = customDefs().find(item => item.key === key);
+    return def && def.title ? def.title : key;
+  }
+  return token;
+}
+function sectionRow(token) {
+  const row = document.createElement("div");
+  row.className = "section-order-row";
+  row.dataset.key = token;
+  row.innerHTML = `
+    <label><input type="checkbox"> <span class="section-label"></span></label>
+    <span class="moves">
+      <button class="btn ghost small" type="button" data-move="up" data-tip="上移">↑</button>
+      <button class="btn ghost small" type="button" data-move="down" data-tip="下移">↓</button>
+    </span>`;
+  row.querySelector(".section-label").textContent = tokenLabel(token);
+  return row;
+}
+function renderSectionOrder(layout, checked) {
+  const container = $("tpl-sections");
+  const definitions = customDefs();
+  const validCustom = new Set(definitions
+    .filter(def => def.key).map(def => "custom:" + def.key));
+  const tokens = [];
+  const seen = new Set();
+  (layout || []).forEach(raw => {
+    const token = String(raw || "");
+    if (!token || seen.has(token)) return;
+    if (!FIXED_LABELS[token] && !validCustom.has(token)) return;
+    seen.add(token);
+    tokens.push(token);
+  });
+  FIXED_SECTIONS.forEach(([key]) => {
+    if (!seen.has(key)) {
+      seen.add(key);
+      tokens.push(key);
+    }
+  });
+  definitions.forEach(def => {
+    if (!def.key) return;
+    const token = "custom:" + def.key;
+    if (!seen.has(token)) {
+      seen.add(token);
+      tokens.push(token);
+    }
+  });
+  container.innerHTML = "";
+  tokens.forEach(token => {
+    const row = sectionRow(token);
+    row.querySelector("input").checked = checked.has(token);
+    container.appendChild(row);
+  });
+}
+function currentLayout() {
+  return Array.from(document.querySelectorAll("#tpl-sections .section-order-row"))
+    .map(row => row.dataset.key);
+}
+function currentChecked() {
+  return new Set(Array.from(
+    document.querySelectorAll("#tpl-sections .section-order-row"))
+    .filter(row => row.querySelector("input").checked)
+    .map(row => row.dataset.key));
+}
+function nextCustomKey() {
+  const used = new Set(customDefs().map(def => def.key));
+  let index = 1;
+  while (used.has(`section_${index}`)) index += 1;
+  return `section_${index}`;
+}
+
 function addCustomRow(section = {}) {
   const wrap = document.createElement("div");
   wrap.className = "custom-row";
+  wrap.dataset.key = section.key || "";
   wrap.innerHTML = `
     <div class="field" style="margin:0">
       <label>模块标识</label>
@@ -768,22 +821,52 @@ function addCustomRow(section = {}) {
       <input data-role="instruction" value="${esc(section.instruction || "")}"
              placeholder="列出风险、依赖和缓解措施">
     </div>
-    <span style="display:flex;gap:4px">
-      <button class="btn ghost small" type="button" data-custom-move="up" data-tip="上移">↑</button>
-      <button class="btn ghost small" type="button" data-custom-move="down" data-tip="下移">↓</button>
-      <button class="btn danger small" type="button" data-remove>移除</button>
-    </span>`;
-  wrap.querySelector("[data-remove]").addEventListener("click", () => wrap.remove());
-  wrap.querySelectorAll("[data-custom-move]").forEach(button => {
-    button.addEventListener("click", () => {
-      const direction = button.dataset.customMove;
-      if (direction === "up" && wrap.previousElementSibling) {
-        wrap.parentNode.insertBefore(wrap, wrap.previousElementSibling);
-      } else if (direction === "down" && wrap.nextElementSibling) {
-        wrap.parentNode.insertBefore(wrap.nextElementSibling, wrap);
-      }
-    });
+    <button class="btn danger small" type="button" data-remove>移除</button>`;
+  const keyInput = wrap.querySelector('[data-role="key"]');
+  const titleInput = wrap.querySelector('[data-role="title"]');
+
+  wrap.querySelector("[data-remove]").addEventListener("click", () => {
+    const layout = currentLayout();
+    const checked = currentChecked();
+    const token = "custom:" + (wrap.dataset.key || "");
+    wrap.remove();
+    renderSectionOrder(
+      layout.filter(item => item !== token),
+      new Set([...checked].filter(item => item !== token)));
   });
+
+  keyInput.addEventListener("change", () => {
+    const oldKey = wrap.dataset.key || "";
+    const newKey = keyInput.value.trim();
+    if (oldKey === newKey) return;
+    const layout = currentLayout();
+    const checked = currentChecked();
+    const oldToken = "custom:" + oldKey;
+    const newToken = "custom:" + newKey;
+    const nextLayout = layout.filter(token => token !== oldToken);
+    const nextChecked = new Set([...checked].filter(token => token !== oldToken));
+    if (newKey) {
+      const index = layout.indexOf(oldToken);
+      if (index >= 0) nextLayout.splice(index, 0, newToken);
+      else nextLayout.push(newToken);
+      if (!oldKey || checked.has(oldToken)) nextChecked.add(newToken);
+    }
+    wrap.dataset.key = newKey;
+    renderSectionOrder(nextLayout, nextChecked);
+  });
+
+  titleInput.addEventListener("input", () => {
+    const key = wrap.dataset.key || keyInput.value.trim();
+    if (!key) return;
+    const orderRow = Array.from(
+      document.querySelectorAll("#tpl-sections .section-order-row"))
+      .find(row => row.dataset.key === "custom:" + key);
+    if (orderRow) {
+      orderRow.querySelector(".section-label").textContent =
+        titleInput.value.trim() || key;
+    }
+  });
+
   $("tpl-custom-list").appendChild(wrap);
 }
 function collectCustomSections() {
@@ -793,6 +876,16 @@ function collectCustomSections() {
       title: row.querySelector('[data-role="title"]').value.trim(),
       instruction: row.querySelector('[data-role="instruction"]').value.trim()
     })).filter(section => section.title);
+}
+function templateSectionLabel(template, token) {
+  if (FIXED_LABELS[token]) return FIXED_LABELS[token];
+  if (token.startsWith("custom:")) {
+    const key = token.slice(7);
+    const section = (template.custom_sections || [])
+      .find(item => item.key === key);
+    return section && section.title ? section.title : key;
+  }
+  return token;
 }
 function renderTemplates(items) {
   templatesCache = items;
@@ -808,8 +901,7 @@ function renderTemplates(items) {
       <td><strong>${esc(t.name)}</strong>
           <div class="muted">${esc(t.description || "")}</div></td>
       <td>${esc(t.scene || "常规")}</td>
-      <td class="muted">${t.sections.map(s => esc(s)).join(" / ")}
-          ${t.custom_sections.length ? "<br>自定义：" + t.custom_sections.map(s => esc(s.title)).join(" / ") : ""}</td>
+      <td class="muted">${t.sections.map(token => esc(templateSectionLabel(t, token))).join(" / ")}</td>
       <td>${t.builtin ? "内置" : "自定义"}</td>
       <td style="text-align:right;white-space:nowrap">
         <button class="btn ghost small" data-edit="${esc(t.key)}">编辑</button>
@@ -830,7 +922,16 @@ $("tpl-sections").addEventListener("click", (event) => {
     row.parentNode.insertBefore(row.nextElementSibling, row);
   }
 });
-$("tpl-custom-add").addEventListener("click", () => addCustomRow());
+$("tpl-custom-add").addEventListener("click", () => {
+  const layout = currentLayout();
+  const checked = currentChecked();
+  const key = nextCustomKey();
+  addCustomRow({key: key});
+  const token = "custom:" + key;
+  if (!layout.includes(token)) layout.push(token);
+  checked.add(token);
+  renderSectionOrder(layout, checked);
+});
 $("tpl-list").addEventListener("click", async (event) => {
   const edit = event.target.closest("button[data-edit]");
   const copy = event.target.closest("button[data-copy]");
@@ -842,21 +943,17 @@ $("tpl-list").addEventListener("click", async (event) => {
     $("tpl-scene").value = tpl.scene || "常规";
     $("tpl-description").value = tpl.description || "";
     $("tpl-hint").value = tpl.hint || "";
-    const rows = Array.from(document.querySelectorAll("#tpl-sections .section-order-row"));
-    const ordered = [];
-    (tpl.sections || []).forEach(key => {
-      const row = rows.find(item => item.dataset.key === key);
-      if (row && !ordered.includes(row)) ordered.push(row);
-    });
-    rows.forEach(row => {
-      if (!ordered.includes(row)) ordered.push(row);
-    });
-    ordered.forEach(row => $("tpl-sections").appendChild(row));
-    document.querySelectorAll("#tpl-sections input").forEach(box => {
-      box.checked = (tpl.sections || []).includes(box.value);
-    });
     $("tpl-custom-list").innerHTML = "";
     (tpl.custom_sections || []).forEach(section => addCustomRow(section));
+    const configured = Array.isArray(tpl.sections) ? tpl.sections.slice() : [];
+    const checked = new Set(configured);
+    // 旧模板的 sections 只有固定模块，自定义模块原本默认展示。
+    if (!configured.some(token => token.startsWith("custom:"))) {
+      (tpl.custom_sections || []).forEach(section => {
+        if (section.key) checked.add("custom:" + section.key);
+      });
+    }
+    renderSectionOrder(configured, checked);
   };
   if (edit) {
     fill(templatesCache.find(t => t.key === edit.dataset.edit));
@@ -888,16 +985,37 @@ $("tpl-list").addEventListener("click", async (event) => {
   }
 });
 $("tpl-save").addEventListener("click", async () => {
-  const sections = Array.from(document.querySelectorAll("#tpl-sections .section-order-row"))
-    .filter(row => row.querySelector("input").checked)
-    .map(row => row.dataset.key);
+  const rows = Array.from(
+    document.querySelectorAll("#tpl-sections .section-order-row"));
+  const rename = {};
+  customRows().forEach(row => {
+    const original = row.dataset.key || "";
+    const current = row.querySelector('[data-role="key"]').value.trim();
+    if (original && current && original !== current) {
+      rename[original] = current;
+    }
+  });
+  const sections = [];
+  rows.filter(row => row.querySelector("input").checked).forEach(row => {
+    let token = row.dataset.key;
+    if (token.startsWith("custom:")) {
+      const key = token.slice(7);
+      if (rename[key]) token = "custom:" + rename[key];
+    }
+    if (!sections.includes(token)) sections.push(token);
+  });
+  const validCustom = new Set(customDefs()
+    .filter(def => def.key).map(def => "custom:" + def.key));
+  const filtered = sections.filter(
+    token => !token.startsWith("custom:") || validCustom.has(token));
   try {
     await api("/api/admin/templates", {method: "POST", body: JSON.stringify({
       key: $("tpl-key").value.trim(),
       name: $("tpl-name").value.trim(),
       scene: $("tpl-scene").value,
       description: $("tpl-description").value.trim(),
-      sections,
+      sections: filtered,
+      layout_mode: true,
       custom_sections: collectCustomSections(),
       hint: $("tpl-hint").value.trim()
     })});
@@ -909,13 +1027,7 @@ $("tpl-reset").addEventListener("click", () => {
   ["tpl-key", "tpl-name", "tpl-description", "tpl-hint"].forEach(id => $(id).value = "");
   $("tpl-scene").value = "常规";
   $("tpl-custom-list").innerHTML = "";
-  ["summary", "topics", "decisions", "actions", "open_issues", "people"]
-    .forEach(key => {
-      const row = document.querySelector(
-        `#tpl-sections .section-order-row[data-key="${key}"]`);
-      if (row) $("tpl-sections").appendChild(row);
-    });
-  document.querySelectorAll("#tpl-sections input").forEach(box => box.checked = false);
+  renderSectionOrder(FIXED_SECTIONS.map(([key]) => key), new Set());
 });
 
 let projectsCache = [];

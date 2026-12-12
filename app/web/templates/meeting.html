@@ -206,14 +206,13 @@
     {% for person in minutes.people %}{{ person.name }}{% if person.role %}（{{ person.role }}）{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}
   </p>
 </div>
-{% endif %}
-{% endfor %}
-
-{% for section in tmpl.custom_sections %}
-{% set block = custom_minutes.get(section.key) %}
-{% if block and block.items %}
+{% elif section.startswith('custom:') %}
+{% set custom_key = section[7:] %}
+{% set block = custom_minutes.get(custom_key) %}
+{% set meta = custom_templates.get(custom_key) %}
+{% if meta and block and block.items %}
 <div class="card">
-  <h2 class="section-title">{{ section.title }}</h2>
+  <h2 class="section-title">{{ meta.title }}</h2>
   {% for item in block["items"] %}
   <div style="margin-bottom:14px">
     <div>{{ item.text }}</div>
@@ -221,6 +220,7 @@
   </div>
   {% endfor %}
 </div>
+{% endif %}
 {% endif %}
 {% endfor %}
 {% endif %}

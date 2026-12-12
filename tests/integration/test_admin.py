@@ -54,12 +54,42 @@ def test_admin_hotwords_and_templates(cfg):
     assert resp.status_code == 200
     saved = resp.json()["template"]
     assert saved["custom_sections"][0]["title"] == "风险与依赖"
+    assert saved["sections"] == ["summary", "actions", "custom:risks"]
     keys = {t["key"] for t in client.get("/api/admin/templates").json()["items"]}
     assert {"standard", "weekly"} <= keys
 
     resp = client.post("/api/admin/templates", json={
         "key": "bad key", "name": "x", "sections": ["summary"], "hint": ""})
     assert resp.status_code == 400
+
+
+def test_template_supports_custom_section_in_layout(cfg):
+    client = _client(cfg)
+    resp = client.post("/api/admin/templates", json={
+        "key": "mixed-sections", "name": "混合顺序",
+        "scene": "自定义", "description": "固定与自定义模块混合排序",
+        "sections": ["actions", "custom:risks", "summary"],
+        "custom_sections": [{"key": "risks", "title": "风险与依赖",
+                             "instruction": "列出风险"}],
+        "hint": "测试",
+    })
+    assert resp.status_code == 200
+    saved = resp.json()["template"]
+    assert saved["sections"] == [
+        "actions", "custom:risks", "summary"]
+
+
+def test_explicit_layout_can_hide_all_custom_sections(cfg):
+    client = _client(cfg)
+    resp = client.post("/api/admin/templates", json={
+        "key": "hidden-custom", "name": "隐藏自定义",
+        "sections": ["summary"], "layout_mode": True,
+        "custom_sections": [{"key": "risks", "title": "风险与依赖",
+                             "instruction": "列出风险"}],
+        "hint": "测试",
+    })
+    assert resp.status_code == 200
+    assert resp.json()["template"]["sections"] == ["summary"]
 
 
 def test_template_sections_keep_order_and_dedupe(cfg):

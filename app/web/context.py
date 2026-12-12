@@ -55,6 +55,10 @@ def build_context(conn, meeting: dict, user: dict | None = None) -> dict:
     tmpl = settings_service.get_template(conn, meeting["template_key"])
     custom_minutes = {section.get("key"): section
                       for section in minutes.get("custom_sections", [])}
+    custom_templates = {
+        str(section.get("key") or ""): section
+        for section in tmpl.get("custom_sections") or []
+    }
     owner_scope = None
     if user and user.get("role") != "admin":
         owner_scope = user["id"]
@@ -94,6 +98,7 @@ def build_context(conn, meeting: dict, user: dict | None = None) -> dict:
         "transcript": transcript,
         "unregistered_speakers": unregistered,
         "custom_minutes": custom_minutes,
+        "custom_templates": custom_templates,
         "actions": action_repo.list_for(conn, meeting["id"]),
         "relations": relation_repo.list_for(conn, meeting["id"], owner_scope),
         "tmpl": tmpl,

@@ -38,7 +38,7 @@ def test_normalize_modules_filters_dedupes_and_defaults():
 def test_available_modules_and_export_order():
     ctx = {
         "tmpl": {
-            "sections": ["actions", "summary"],
+            "sections": ["actions", "summary", "custom:risks"],
             "custom_sections": [{"key": "risks", "title": "风险与依赖"}],
         },
         "minutes": {"summary": "摘要内容", "topics": [], "decisions": [],

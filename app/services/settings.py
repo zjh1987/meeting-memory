@@ -11,6 +11,7 @@ from pathlib import Path
 from app.config import Config
 
 SECTION_KEYS = ("summary", "topics", "decisions", "actions", "open_issues", "people")
+CUSTOM_PREFIX = "custom:"
 TEMPLATE_KEY = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 MAX_DURATION_DEFAULT_MIN = 360
 
@@ -390,14 +391,57 @@ def list_templates(conn) -> list[dict]:
     return [_template_dict(row) for row in rows]
 
 
+def _section_token(raw, custom_keys: set[str]) -> str:
+    token = str(raw or "").strip()
+    if token in SECTION_KEYS:
+        return token
+    if token.startswith(CUSTOM_PREFIX):
+        key = token[len(CUSTOM_PREFIX):]
+        if key in custom_keys:
+            return token
+    return ""
+
+
+def _layout_tokens(raw_sections, custom_sections,
+                   append_custom: bool) -> list[str]:
+    """整理统一布局；旧模板没有布局记录时，自定义模块默认追加在固定模块之后。"""
+    custom_keys = [str(section.get("key") or "")
+                   for section in custom_sections]
+    result: list[str] = []
+    for raw in raw_sections or []:
+        token = _section_token(raw, set(custom_keys))
+        if token and token not in result:
+            result.append(token)
+    if append_custom and not any(
+            token.startswith(CUSTOM_PREFIX) for token in result):
+        for key in custom_keys:
+            token = CUSTOM_PREFIX + key
+            if key and token not in result:
+                result.append(token)
+    return result
+
+
 def _template_dict(row) -> dict:
+    custom_sections = json.loads(row["custom_sections"] or "[]")
+    raw_layout = str(row["layout"] or "").strip()
+    if raw_layout:
+        try:
+            layout = json.loads(raw_layout)
+        except (TypeError, ValueError):
+            layout = None
+        sections = _layout_tokens(
+            layout if layout is not None else json.loads(row["sections"]),
+            custom_sections, append_custom=layout is None)
+    else:
+        sections = _layout_tokens(
+            json.loads(row["sections"]), custom_sections, append_custom=True)
     return {
         "key": row["key"],
         "name": row["name"],
         "description": row["description"],
         "scene": row["scene"],
-        "sections": json.loads(row["sections"]),
-        "custom_sections": json.loads(row["custom_sections"] or "[]"),
+        "sections": sections,
+        "custom_sections": custom_sections,
         "hint": row["hint"],
         "builtin": bool(row["builtin"]),
         "sort_order": row["sort_order"],
@@ -460,9 +504,21 @@ def save_template(conn, data: dict) -> dict:
     hint = str(data.get("hint", "")).strip()
     description = str(data.get("description", "")).strip()
     scene = str(data.get("scene", "")).strip() or "常规"
-    sections = list(dict.fromkeys(
-        s for s in data.get("sections", []) if s in SECTION_KEYS))
     custom_sections = _clean_custom_sections(data.get("custom_sections"))
+    custom_keys = {section["key"] for section in custom_sections}
+    sections: list[str] = []
+    for raw in data.get("sections", []):
+        token = _section_token(raw, custom_keys)
+        if token and token not in sections:
+            sections.append(token)
+    explicit_layout = bool(data.get("layout_mode"))
+    if not explicit_layout and not any(
+            token.startswith(CUSTOM_PREFIX) for token in sections):
+        # 兼容旧客户端：只提交固定模块时，自定义模块仍默认展示。
+        for section in custom_sections:
+            token = CUSTOM_PREFIX + section["key"]
+            if token not in sections:
+                sections.append(token)
     if not TEMPLATE_KEY.fullmatch(key):
         raise ValueError("模板标识只能使用小写字母、数字、下划线和减号")
     if not name:
@@ -473,24 +529,27 @@ def save_template(conn, data: dict) -> dict:
                        (key,)).fetchone()
     if row and row["builtin"]:
         conn.execute(
-            "UPDATE minute_template SET name=?, sections=?, hint=?,"
+            "UPDATE minute_template SET name=?, sections=?, layout=?, hint=?,"
             " description=?, scene=?, custom_sections=?, updated_at=?"
             " WHERE key=?",
-            (name, json.dumps(sections), hint, description, scene,
+            (name, json.dumps(sections), json.dumps(sections), hint,
+             description, scene,
              json.dumps(custom_sections, ensure_ascii=False), _now(), key),
         )
     else:
         conn.execute(
-            "INSERT INTO minute_template (key, name, sections, hint, builtin,"
-            " description, scene, custom_sections, sort_order, updated_at)"
-            " VALUES (?,?,?,?,0,?,?,?,"
+            "INSERT INTO minute_template (key, name, sections, layout, hint,"
+            " builtin, description, scene, custom_sections, sort_order,"
+            " updated_at) VALUES (?,?,?,?,?,0,?,?,?,"
             " COALESCE((SELECT MAX(sort_order)+10 FROM minute_template),100),?)"
             " ON CONFLICT(key) DO UPDATE SET name=excluded.name,"
-            " sections=excluded.sections, hint=excluded.hint,"
+            " sections=excluded.sections, layout=excluded.layout,"
+            " hint=excluded.hint,"
             " description=excluded.description, scene=excluded.scene,"
             " custom_sections=excluded.custom_sections,"
             " updated_at=excluded.updated_at",
-            (key, name, json.dumps(sections), hint, description, scene,
+            (key, name, json.dumps(sections), json.dumps(sections),
+             hint, description, scene,
              json.dumps(custom_sections, ensure_ascii=False), _now()),
         )
     return get_template(conn, key)

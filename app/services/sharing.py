@@ -79,20 +79,27 @@ def _has_content(ctx: dict, key: str) -> bool:
 
 
 def available_modules(ctx: dict) -> list[dict]:
-    """按模板顺序返回当前会议可导出的模块。"""
+    """按模板统一顺序返回当前会议可导出的模块。"""
     tmpl = ctx.get("tmpl") or {}
     custom = ctx.get("custom_minutes") or {}
+    custom_meta = {
+        str(section.get("key") or ""): section
+        for section in tmpl.get("custom_sections") or []
+    }
     items: list[dict] = []
-    for key in tmpl.get("sections") or []:
-        if key in STANDARD_MODULES and _has_content(ctx, key):
-            items.append({"key": key, "label": MODULE_LABELS[key]})
-    for section in tmpl.get("custom_sections") or []:
-        key = str(section.get("key") or "")
+    for token in tmpl.get("sections") or []:
+        if token in STANDARD_MODULES and _has_content(ctx, token):
+            items.append({"key": token, "label": MODULE_LABELS[token]})
+            continue
+        if not token.startswith(CUSTOM_PREFIX):
+            continue
+        key = token[len(CUSTOM_PREFIX):]
         block = custom.get(key) or {}
-        if key and block.get("items"):
+        meta = custom_meta.get(key)
+        if meta and block.get("items"):
             items.append({
-                "key": CUSTOM_PREFIX + key,
-                "label": str(section.get("title") or key),
+                "key": token,
+                "label": str(meta.get("title") or key),
             })
     if ctx.get("relations") or ctx.get("analysis"):
         items.append({"key": "relations",
@@ -104,20 +111,26 @@ def available_modules(ctx: dict) -> list[dict]:
 
 
 def build_export_sections(ctx: dict, selected: list[str]) -> list[str]:
-    """按模板顺序生成实际渲染的模块序列，跳过空模块。"""
+    """按模板统一顺序生成实际渲染的模块序列，跳过空模块。"""
     chosen = set(selected)
     tmpl = ctx.get("tmpl") or {}
     custom = ctx.get("custom_minutes") or {}
+    custom_meta = {
+        str(section.get("key") or ""): section
+        for section in tmpl.get("custom_sections") or []
+    }
     order: list[str] = []
-    for key in tmpl.get("sections") or []:
-        if (key in chosen and key in STANDARD_MODULES
-                and _has_content(ctx, key)):
-            order.append(key)
-    for section in tmpl.get("custom_sections") or []:
-        key = str(section.get("key") or "")
+    for token in tmpl.get("sections") or []:
+        if token in chosen and token in STANDARD_MODULES \
+                and _has_content(ctx, token):
+            order.append(token)
+            continue
+        if token not in chosen or not token.startswith(CUSTOM_PREFIX):
+            continue
+        key = token[len(CUSTOM_PREFIX):]
         block = custom.get(key) or {}
-        if key and CUSTOM_PREFIX + key in chosen and block.get("items"):
-            order.append(CUSTOM_PREFIX + key)
+        if key in custom_meta and block.get("items"):
+            order.append(token)
     if "relations" in chosen and (ctx.get("relations") or ctx.get("analysis")):
         order.append("relations")
     if "transcript" in chosen and ctx.get("transcript"):

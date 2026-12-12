@@ -204,21 +204,10 @@ function renderAll() {
       state.people.map(personRow).join(""), "添加参会人")
   };
 
-  // 按模板设定的顺序渲染；摘要始终保留，避免模板未勾选时无法保存。
-  const configured = Array.isArray(state.sections) && state.sections.length
-    ? state.sections
-    : ["summary", "topics", "decisions", "actions", "open_issues", "people"];
-  const order = [];
-  configured.forEach(key => {
-    if (blocks[key] && !order.includes(key)) order.push(key);
-  });
-  if (!order.includes("summary")) order.unshift("summary");
-
-  let html = order.map(key => blocks[key]).join("");
-
+  const customBlocks = {};
   state.custom_sections.forEach((section, index) => {
     const rows = section.items.map(item => customItemRow(index, item)).join("");
-    html += `
+    customBlocks["custom:" + section.key] = `
       <div class="card">
         <h2 class="section-title">${esc(section.title)}</h2>
         <div id="custom-${index}">
@@ -229,7 +218,23 @@ function renderAll() {
         </div>
       </div>`;
   });
-  editor.innerHTML = html;
+
+  // 固定模块与自定义模块使用同一个顺序数组；摘要始终保留，避免无法保存。
+  const configured = Array.isArray(state.sections) && state.sections.length
+    ? state.sections
+    : [
+        "summary", "topics", "decisions", "actions", "open_issues", "people",
+        ...state.custom_sections.map(section => "custom:" + section.key)
+      ];
+  const order = [];
+  configured.forEach(key => {
+    if ((blocks[key] || customBlocks[key]) && !order.includes(key)) {
+      order.push(key);
+    }
+  });
+  if (!order.includes("summary")) order.unshift("summary");
+
+  editor.innerHTML = order.map(key => blocks[key] || customBlocks[key]).join("");
 }
 
 function collect() {

@@ -98,6 +98,43 @@ def test_minutes_follow_template_section_order(cfg):
         client.__exit__(None, None, None)
 
 
+def test_custom_section_can_be_rendered_between_fixed_sections(cfg):
+    conn = db.connect(cfg.db_path)
+    try:
+        settings_service.save_template(conn, {
+            "key": "mixed", "name": "混合顺序",
+            "sections": ["actions", "custom:risks", "summary"],
+            "hint": "测试混合顺序",
+            "custom_sections": [{"key": "risks", "title": "风险与依赖",
+                                 "instruction": "列出风险"}],
+        })
+    finally:
+        conn.close()
+    _seed(cfg, template_key="mixed")
+    conn = db.connect(cfg.db_path)
+    try:
+        row = meeting_repo.get_by_uid(conn, "20261121-100000-abcd")
+        minutes = json.loads(row["minutes"])
+        minutes["custom_sections"] = [{
+            "key": "risks", "title": "风险与依赖",
+            "items": [{"text": "依赖外部接口", "quote": "今天过一下进度。",
+                       "segment_ids": [0]}],
+        }]
+        meeting_repo.update_fields(
+            conn, row["id"],
+            minutes=json.dumps(minutes, ensure_ascii=False))
+    finally:
+        conn.close()
+    client = _client(cfg)
+    try:
+        html = client.get("/m/20261121-100000-abcd").text
+        assert (html.index('<h2 class="section-title">待办事项</h2>')
+                < html.index('<h2 class="section-title">风险与依赖</h2>')
+                < html.index('<h2 class="section-title">摘要</h2>'))
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_meeting_page_404(cfg):
     client = _client(cfg)
     try:
