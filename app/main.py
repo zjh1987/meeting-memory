@@ -58,6 +58,7 @@ def create_app(cfg: Config | None = None, start_threads: bool = True) -> FastAPI
         if path in {"/login", "/reset-help", "/healthz"} \
                 or path.startswith("/static/") \
                 or path.startswith("/downloads/") \
+                or path.startswith("/share/") \
                 or path in {"/api/app/android/latest",
                             "/api/app/windows/latest"}:
             return await call_next(request)

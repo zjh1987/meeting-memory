@@ -16,6 +16,17 @@ def _segments():
     ]
 
 
+def test_prompt_keeps_unregistered_speaker_labels():
+    segments = [{"idx": 0, "start": 0, "end": 4, "speaker": "说话人1",
+                 "text": "预算还没定，回头再看。"}]
+    prompt = minutes.build_user_prompt(segments)
+    assert "说话人1" in prompt
+    assert "未登记声纹" in prompt
+    assert "同音字" in prompt
+    assert "people.name" in minutes.SYSTEM_PROMPT
+    assert "actions.owner" in minutes.SYSTEM_PROMPT
+
+
 def test_validate_rejects_missing_quote():
     data = {
         "summary": "会议。", "topics": [{"title": "进度", "points": [], "segment_ids": [0]}],

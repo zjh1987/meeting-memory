@@ -4,8 +4,9 @@ from app.api.auth import can_access_meeting, require_admin
 from app.api.errors import ApiError
 from app.core import state
 from app.providers.errors import ProviderError
-from app.services import minute_edit
+from app.services import minute_edit, sharing
 from app.storage import db, meeting_repo
+from app.web import context as web_context
 
 router = APIRouter(prefix="/api")
 
@@ -43,6 +44,27 @@ def meeting_status(request: Request, uid: str):
             "retry_count": m["retry_count"],
             "can_retry": state.can_retry(m),
         }
+    finally:
+        conn.close()
+
+
+@router.post("/meetings/{uid}/share")
+def create_share_link(request: Request, uid: str, payload: dict = Body(...)):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        meeting = meeting_repo.get_by_uid(conn, uid)
+        if not can_access_meeting(request.state.user, meeting):
+            raise ApiError(404, "not_found", "会议不存在")
+        ctx = web_context.build_context(conn, meeting, request.state.user)
+        available = [item["key"] for item in sharing.available_modules(ctx)]
+        modules = sharing.normalize_modules(payload.get("modules"), available)
+        if not modules:
+            raise ApiError(400, "invalid_modules", "请选择至少一个模块")
+        token, expires_at = sharing.create_token(
+            cfg.cookie_secret, uid, request.state.user["id"], modules)
+        return {"path": f"/share/{token}", "expires_at": expires_at,
+                "modules": modules}
     finally:
         conn.close()
 

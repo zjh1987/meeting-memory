@@ -62,6 +62,19 @@ def test_admin_hotwords_and_templates(cfg):
     assert resp.status_code == 400
 
 
+def test_template_sections_keep_order_and_dedupe(cfg):
+    client = _client(cfg)
+    resp = client.post("/api/admin/templates", json={
+        "key": "ordered-sections", "name": "顺序模板",
+        "scene": "自定义", "description": "测试模块顺序",
+        "sections": ["actions", "summary", "actions", "topics"],
+        "hint": "测试",
+    })
+    assert resp.status_code == 200
+    assert resp.json()["template"]["sections"] == [
+        "actions", "summary", "topics"]
+
+
 def test_template_order_and_default_upload(cfg):
     client = _client(cfg)
     items = client.get("/api/admin/templates").json()["items"]

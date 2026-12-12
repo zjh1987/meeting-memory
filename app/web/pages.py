@@ -1,4 +1,6 @@
 import json
+from datetime import datetime
+from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
@@ -7,6 +9,8 @@ from app.api.auth import can_access_meeting
 from app.core import state
 from app.services import dashboard as dashboard_service
 from app.services import settings as settings_service
+from app.services import sharing
+from app.services import users as user_service
 from app.storage import action_repo, db, files, meeting_repo, project_repo
 from app.web import context, render
 
@@ -103,6 +107,7 @@ def meeting_page(request: Request, uid: str):
         if not can_access_meeting(user, meeting):
             return HTMLResponse("<h1>404</h1><p>会议不存在</p>", status_code=404)
         ctx = context.build_context(conn, meeting, user)
+        ctx["export_modules"] = sharing.available_modules(ctx)
     finally:
         conn.close()
     return HTMLResponse(render.render(
@@ -110,6 +115,83 @@ def meeting_page(request: Request, uid: str):
         progress=state.progress_of(meeting["status"]),
         standalone=False, user=request.state.user, **ctx,
     ))
+
+
+def _export_html(conn, meeting: dict, user: dict, modules, *,
+                 shared: bool, expires: str, print_mode: bool,
+                 download_mode: bool = False,
+                 default_all: bool = True) -> str:
+    ctx = context.build_context(conn, meeting, user)
+    available = [item["key"] for item in sharing.available_modules(ctx)]
+    selected = sharing.normalize_modules(modules, available,
+                                         default=default_all)
+    sections = sharing.build_export_sections(ctx, selected)
+    custom_titles = {
+        str(section.get("key") or ""): str(section.get("title") or "")
+        for section in ctx["tmpl"].get("custom_sections") or []
+    }
+    return render.render(
+        "meeting_export.html", m=meeting, user=user,
+        shared=shared, share_expires=expires, print_mode=print_mode,
+        download_mode=download_mode,
+        export_sections=sections, custom_titles=custom_titles,
+        generated_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
+        **ctx,
+    )
+
+
+@router.get("/m/{uid}/export", response_class=HTMLResponse)
+def meeting_export(request: Request, uid: str, modules: str = "",
+                   download: int = 0, print_mode: int = 0):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        meeting = meeting_repo.get_by_uid(conn, uid)
+        user = request.state.user
+        if not can_access_meeting(user, meeting):
+            return HTMLResponse("<h1>404</h1><p>会议不存在</p>", status_code=404)
+        html = _export_html(conn, meeting, user, modules, shared=False,
+                            expires="", print_mode=bool(print_mode),
+                            download_mode=bool(download))
+    finally:
+        conn.close()
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Robots-Tag": "noindex, nofollow",
+    }
+    if download:
+        filename = sharing.export_filename(meeting["title"])
+        headers["Content-Disposition"] = (
+            'attachment; filename="meeting-minutes.html"; '
+            f"filename*=UTF-8''{quote(filename, safe='')}")
+    return HTMLResponse(html, headers=headers)
+
+
+@router.get("/share/{token}", response_class=HTMLResponse)
+def shared_meeting(request: Request, token: str):
+    cfg = request.app.state.cfg
+    claims = sharing.read_token(cfg.cookie_secret, token)
+    if claims is None:
+        return HTMLResponse(
+            "<h1>链接无效或已过期</h1><p>请联系分享人重新生成分享链接。</p>",
+            status_code=404)
+    conn = db.connect(cfg.db_path)
+    try:
+        user = user_service.get_user(conn, claims["user_id"])
+        meeting = meeting_repo.get_by_uid(conn, claims["meeting_uid"])
+        if not user or not meeting or not can_access_meeting(user, meeting):
+            return HTMLResponse("<h1>404</h1><p>分享内容不存在</p>",
+                                status_code=404)
+        html = _export_html(
+            conn, meeting, user, claims["modules"], shared=True,
+            expires=sharing.format_expires(claims["expires"]),
+            print_mode=False, default_all=False)
+    finally:
+        conn.close()
+    return HTMLResponse(html, headers={
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex, nofollow",
+    })
 
 
 @router.get("/m/{uid}/edit", response_class=HTMLResponse)

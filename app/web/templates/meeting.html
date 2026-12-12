@@ -19,6 +19,10 @@
     <a class="btn ghost small" href="/m/{{ m.uid }}/edit"
        data-tip="人工修订纪要正文、待定事项与待办">编辑纪要</a>
     {% endif %}
+    {% if user and not standalone and minutes and export_modules %}
+    <button class="btn ghost small" id="export-btn"
+            data-tip="选择模块后导出 HTML 或生成只读分享链接">导出 / 分享</button>
+    {% endif %}
     {% if user and user.role == "admin" and can_retry and not standalone %}
     <button class="btn ghost small retry-action" id="retry-btn"
             data-tip="从上次中断的阶段继续处理">重试</button>
@@ -53,6 +57,38 @@
       <button class="btn" id="regen-confirm">开始生成</button>
       <button class="btn ghost" id="regen-cancel">取消</button>
     </div>
+  </div>
+</div>
+{% endif %}
+
+{% if user and not standalone and minutes and export_modules %}
+<div id="export-modal"
+     style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.38);z-index:120;align-items:center;justify-content:center">
+  <div class="card" style="width:min(520px,92vw);margin:0">
+    <h3 style="margin:0 0 8px">导出 / 分享纪要</h3>
+    <p class="muted" style="margin-top:0">
+      选择要包含的模块。导出文件为独立的 HTML，可直接打开、打印或另存为 PDF；
+      分享链接为只读页面，7 天内有效。
+    </p>
+    <div class="toolbar" style="margin:0 0 8px">
+      <button class="btn ghost small" type="button" id="export-all">全选</button>
+      <button class="btn ghost small" type="button" id="export-none">全不选</button>
+    </div>
+    <div id="export-modules"
+         style="display:grid;gap:8px;max-height:46vh;overflow:auto;padding:2px">
+      {% for item in export_modules %}
+      <label style="display:flex;align-items:center;gap:8px">
+        <input type="checkbox" value="{{ item.key }}" checked> {{ item.label }}
+      </label>
+      {% endfor %}
+    </div>
+    <div class="toolbar" style="margin:16px 0 0;flex-wrap:wrap">
+      <button class="btn small" id="export-download">下载 HTML</button>
+      <button class="btn ghost small" id="export-link">复制分享链接</button>
+      <button class="btn ghost small" id="export-print">打印 / PDF</button>
+      <button class="btn ghost small" id="export-cancel">取消</button>
+    </div>
+    <p id="export-status" class="muted" style="margin:10px 0 0"></p>
   </div>
 </div>
 {% endif %}
@@ -103,14 +139,13 @@
 {% endif %}
 
 {% if minutes %}
-{% if 'summary' in tmpl.sections %}
+{% for section in tmpl.sections %}
+{% if section == 'summary' %}
 <div class="card">
   <h2 class="section-title">摘要</h2>
   <p style="margin:0">{{ minutes.summary }}</p>
 </div>
-{% endif %}
-
-{% if 'topics' in tmpl.sections and minutes.topics %}
+{% elif section == 'topics' and minutes.topics %}
 <div class="card">
   <h2 class="section-title">议题</h2>
   {% for topic in minutes.topics %}
@@ -122,9 +157,7 @@
   </div>
   {% endfor %}
 </div>
-{% endif %}
-
-{% if 'decisions' in tmpl.sections and minutes.decisions %}
+{% elif section == 'decisions' and minutes.decisions %}
 <div class="card">
   <h2 class="section-title">决定事项</h2>
   {% for item in minutes.decisions %}
@@ -134,9 +167,7 @@
   </div>
   {% endfor %}
 </div>
-{% endif %}
-
-{% if 'actions' in tmpl.sections and actions %}
+{% elif section == 'actions' and actions %}
 <div class="card">
   <h2 class="section-title">待办事项</h2>
   {% for item in actions %}
@@ -159,9 +190,7 @@
   </div>
   {% endfor %}
 </div>
-{% endif %}
-
-{% if 'open_issues' in tmpl.sections and minutes.open_issues %}
+{% elif section == 'open_issues' and minutes.open_issues %}
 <div class="card">
   <h2 class="section-title">待定事项</h2>
   {% for item in minutes.open_issues %}
@@ -170,16 +199,15 @@
   </div>
   {% endfor %}
 </div>
-{% endif %}
-
-{% if 'people' in tmpl.sections and minutes.people %}
+{% elif section == 'people' and minutes.people %}
 <div class="card">
   <h2 class="section-title">参会人员</h2>
   <p style="margin:0">
-    {% for person in minutes.people %}{{ person.name }}（{{ person.role }}）{% if not loop.last %} · {% endif %}{% endfor %}
+    {% for person in minutes.people %}{{ person.name }}{% if person.role %}（{{ person.role }}）{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}
   </p>
 </div>
 {% endif %}
+{% endfor %}
 
 {% for section in tmpl.custom_sections %}
 {% set block = custom_minutes.get(section.key) %}
@@ -266,6 +294,11 @@
   <details class="transcript">
     <summary data-tip="逐字稿默认折叠，展开后可搜索">逐字稿（{{ transcript|length }} 段）</summary>
     <div style="margin-top:14px">
+      {% if unregistered_speakers %}
+      <p class="muted" style="margin:0 0 10px">
+        未登记声纹的发言人按 {{ unregistered_speakers|join("、") }} 显示；登记声纹后会自动替换为姓名。
+      </p>
+      {% endif %}
       <input id="seg-search" class="input" placeholder="搜索说话人或内容，例如：预算 / 张敏">
       <div id="seg-list" style="margin-top:8px">
         {% for seg in transcript %}
@@ -428,6 +461,85 @@ if (search) {
       if (hit) visible += 1;
     });
     empty.classList.toggle("hidden", visible > 0);
+  });
+}
+const exportBtn = document.getElementById("export-btn");
+const exportModal = document.getElementById("export-modal");
+if (exportBtn && exportModal) {
+  const moduleInputs = () => Array.from(
+    document.querySelectorAll("#export-modules input"));
+  const selectedModules = () => moduleInputs()
+    .filter(input => input.checked).map(input => input.value);
+  const exportStatus = document.getElementById("export-status");
+  const setExportStatus = (text, isError = false) => {
+    exportStatus.textContent = text;
+    exportStatus.className = isError ? "error" : "muted";
+  };
+  const moduleParam = () => encodeURIComponent(selectedModules().join(","));
+  const closeExport = () => { exportModal.style.display = "none"; };
+
+  exportBtn.addEventListener("click", () => {
+    moduleInputs().forEach(input => { input.checked = true; });
+    setExportStatus("");
+    exportModal.style.display = "flex";
+  });
+  document.getElementById("export-cancel").addEventListener("click", closeExport);
+  document.getElementById("export-all").addEventListener("click", () => {
+    moduleInputs().forEach(input => { input.checked = true; });
+  });
+  document.getElementById("export-none").addEventListener("click", () => {
+    moduleInputs().forEach(input => { input.checked = false; });
+  });
+  exportModal.addEventListener("click", (event) => {
+    if (event.target === exportModal) closeExport();
+  });
+  document.getElementById("export-download").addEventListener("click", () => {
+    if (!selectedModules().length) {
+      setExportStatus("请至少选择一个模块", true);
+      return;
+    }
+    location.href = `/m/{{ m.uid }}/export?download=1&modules=${moduleParam()}`;
+  });
+  document.getElementById("export-print").addEventListener("click", () => {
+    if (!selectedModules().length) {
+      setExportStatus("请至少选择一个模块", true);
+      return;
+    }
+    const win = window.open(
+      `/m/{{ m.uid }}/export?print_mode=1&modules=${moduleParam()}`, "_blank");
+    if (!win) setExportStatus("浏览器拦截了新窗口，请允许后重试", true);
+  });
+  document.getElementById("export-link").addEventListener("click", async () => {
+    if (!selectedModules().length) {
+      setExportStatus("请至少选择一个模块", true);
+      return;
+    }
+    const button = document.getElementById("export-link");
+    button.disabled = true;
+    setExportStatus("正在生成分享链接…");
+    try {
+      const resp = await fetch(`/api/meetings/{{ m.uid }}/share`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({modules: selectedModules()})
+      });
+      let data = {};
+      try { data = await resp.json(); } catch (_) {}
+      if (!resp.ok) {
+        throw new Error((data.error && data.error.message) || "生成失败");
+      }
+      const url = new URL(data.path, location.origin).href;
+      try {
+        await navigator.clipboard.writeText(url);
+        setExportStatus(`分享链接已复制，有效期至 ${data.expires_at}`);
+      } catch (_) {
+        prompt("复制分享链接", url);
+        setExportStatus(`分享链接有效期至 ${data.expires_at}`);
+      }
+    } catch (error) {
+      setExportStatus(error.message || "生成失败", true);
+    }
+    button.disabled = false;
   });
 }
 {% if processing %}setTimeout(() => location.reload(), 3000);{% endif %}

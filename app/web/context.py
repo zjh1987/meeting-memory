@@ -1,4 +1,5 @@
 import json
+import re
 
 from app.core import state
 from app.services import settings as settings_service
@@ -79,9 +80,19 @@ def build_context(conn, meeting: dict, user: dict | None = None) -> dict:
             item["status_label"] = label
             item["status_class"] = css
     relation_mode = settings_service.relation_settings(conn).get("mode", "basic")
+    speakers = {
+        str(segment.get("speaker") or "").strip()
+        for segment in transcript
+        if str(segment.get("speaker") or "").strip()
+    }
+    unregistered = sorted(
+        (name for name in speakers if re.fullmatch(r"说话人\d+", name)),
+        key=lambda name: int(name.replace("说话人", "")),
+    )
     return {
         "minutes": minutes,
         "transcript": transcript,
+        "unregistered_speakers": unregistered,
         "custom_minutes": custom_minutes,
         "actions": action_repo.list_for(conn, meeting["id"]),
         "relations": relation_repo.list_for(conn, meeting["id"], owner_scope),

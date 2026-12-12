@@ -184,24 +184,37 @@ function sectionCard(title, key, rows, addLabel) {
 
 function renderAll() {
   const editor = $("editor");
-  let html = `
-    <div class="card">
-      <h2 class="section-title">摘要</h2>
-      <div class="field" style="margin:0">
-        <textarea id="summary" style="min-height:110px">${esc(state.summary)}</textarea>
-      </div>
-    </div>`;
+  const blocks = {
+    summary: `
+      <div class="card">
+        <h2 class="section-title">摘要</h2>
+        <div class="field" style="margin:0">
+          <textarea id="summary" style="min-height:110px">${esc(state.summary)}</textarea>
+        </div>
+      </div>`,
+    topics: sectionCard("议题", "topics",
+      state.topics.map(topicRow).join(""), "添加议题"),
+    actions: sectionCard("待办事项", "actions",
+      state.actions.map(actionRow).join(""), "添加待办"),
+    decisions: sectionCard("决定事项", "decisions",
+      state.decisions.map(decisionRow).join(""), "添加决定"),
+    open_issues: sectionCard("待定事项", "open_issues",
+      state.open_issues.map(issueRow).join(""), "添加待定事项"),
+    people: sectionCard("参会人员", "people",
+      state.people.map(personRow).join(""), "添加参会人")
+  };
 
-  html += sectionCard("议题", "topics",
-    state.topics.map(topicRow).join(""), "添加议题");
-  html += sectionCard("待办事项", "actions",
-    state.actions.map(actionRow).join(""), "添加待办");
-  html += sectionCard("决定事项", "decisions",
-    state.decisions.map(decisionRow).join(""), "添加决定");
-  html += sectionCard("待定事项", "open_issues",
-    state.open_issues.map(issueRow).join(""), "添加待定事项");
-  html += sectionCard("参会人员", "people",
-    state.people.map(personRow).join(""), "添加参会人");
+  // 按模板设定的顺序渲染；摘要始终保留，避免模板未勾选时无法保存。
+  const configured = Array.isArray(state.sections) && state.sections.length
+    ? state.sections
+    : ["summary", "topics", "decisions", "actions", "open_issues", "people"];
+  const order = [];
+  configured.forEach(key => {
+    if (blocks[key] && !order.includes(key)) order.push(key);
+  });
+  if (!order.includes("summary")) order.unshift("summary");
+
+  let html = order.map(key => blocks[key]).join("");
 
   state.custom_sections.forEach((section, index) => {
     const rows = section.items.map(item => customItemRow(index, item)).join("");
@@ -220,40 +233,53 @@ function renderAll() {
 }
 
 function collect() {
-  state.summary = $("summary") ? $("summary").value : "";
-  state.topics = Array.from(document.querySelectorAll("#topics .edit-row")).map(row => ({
-    title: row.querySelector(".topic-title").value.trim(),
-    points: row.querySelector(".topic-points").value.split("\n")
-      .map(text => text.trim()).filter(Boolean),
-    segment_ids: parseIds(row)
-  })).filter(item => item.title);
+  // 模板未展示的模块不在编辑器中，保留其原有内容，避免保存时被清空。
+  const summaryNode = $("summary");
+  if (summaryNode) state.summary = summaryNode.value;
 
-  state.decisions = Array.from(document.querySelectorAll("#decisions .edit-row")).map(row => ({
-    text: row.querySelector(".decision-text").value.trim(),
-    quote: row.querySelector(".decision-quote").value.trim(),
-    segment_ids: parseIds(row)
-  })).filter(item => item.text);
+  if (document.getElementById("topics")) {
+    state.topics = Array.from(document.querySelectorAll("#topics .edit-row")).map(row => ({
+      title: row.querySelector(".topic-title").value.trim(),
+      points: row.querySelector(".topic-points").value.split("\n")
+        .map(text => text.trim()).filter(Boolean),
+      segment_ids: parseIds(row)
+    })).filter(item => item.title);
+  }
 
-  state.actions = Array.from(document.querySelectorAll("#actions .edit-row")).map(row => ({
-    owner: row.querySelector(".action-owner").value.trim(),
-    task: row.querySelector(".action-task").value.trim(),
-    due: row.querySelector(".action-due").value.trim(),
-    quote: row.querySelector(".action-quote").value.trim(),
-    status: row.querySelector(".action-status").value,
-    segment_ids: parseIds(row)
-  })).filter(item => item.task);
+  if (document.getElementById("decisions")) {
+    state.decisions = Array.from(document.querySelectorAll("#decisions .edit-row")).map(row => ({
+      text: row.querySelector(".decision-text").value.trim(),
+      quote: row.querySelector(".decision-quote").value.trim(),
+      segment_ids: parseIds(row)
+    })).filter(item => item.text);
+  }
 
-  state.open_issues = Array.from(document.querySelectorAll("#open_issues .edit-row")).map(row => ({
-    text: row.querySelector(".issue-text").value.trim(),
-    reason: row.querySelector(".issue-reason").value.trim(),
-    quote: row.querySelector(".issue-quote").value.trim(),
-    segment_ids: parseIds(row)
-  })).filter(item => item.text);
+  if (document.getElementById("actions")) {
+    state.actions = Array.from(document.querySelectorAll("#actions .edit-row")).map(row => ({
+      owner: row.querySelector(".action-owner").value.trim(),
+      task: row.querySelector(".action-task").value.trim(),
+      due: row.querySelector(".action-due").value.trim(),
+      quote: row.querySelector(".action-quote").value.trim(),
+      status: row.querySelector(".action-status").value,
+      segment_ids: parseIds(row)
+    })).filter(item => item.task);
+  }
 
-  state.people = Array.from(document.querySelectorAll("#people .edit-row")).map(row => ({
-    name: row.querySelector(".person-name").value.trim(),
-    role: row.querySelector(".person-role").value.trim()
-  })).filter(item => item.name);
+  if (document.getElementById("open_issues")) {
+    state.open_issues = Array.from(document.querySelectorAll("#open_issues .edit-row")).map(row => ({
+      text: row.querySelector(".issue-text").value.trim(),
+      reason: row.querySelector(".issue-reason").value.trim(),
+      quote: row.querySelector(".issue-quote").value.trim(),
+      segment_ids: parseIds(row)
+    })).filter(item => item.text);
+  }
+
+  if (document.getElementById("people")) {
+    state.people = Array.from(document.querySelectorAll("#people .edit-row")).map(row => ({
+      name: row.querySelector(".person-name").value.trim(),
+      role: row.querySelector(".person-role").value.trim()
+    })).filter(item => item.name);
+  }
 
   state.custom_sections.forEach((section, index) => {
     const container = document.getElementById("custom-" + index);
@@ -264,8 +290,6 @@ function collect() {
       segment_ids: parseIds(row)
     })).filter(item => item.text);
   });
-  state.sections = undefined;
-  state.template_sections = undefined;
   state.custom_sections = state.custom_sections.filter(section =>
     (section.title || "").trim());
 }
@@ -333,11 +357,14 @@ async function save() {
   }
   setBusy(true);
   setStatus("正在保存…");
+  const payload = {...state};
+  delete payload.sections;
+  delete payload.template_sections;
   try {
     const resp = await fetch("/api/meetings/{{ m.uid }}/minutes", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(state)
+      body: JSON.stringify(payload)
     });
     let data = {};
     try { data = await resp.json(); } catch (_) {}

@@ -460,7 +460,8 @@ def save_template(conn, data: dict) -> dict:
     hint = str(data.get("hint", "")).strip()
     description = str(data.get("description", "")).strip()
     scene = str(data.get("scene", "")).strip() or "常规"
-    sections = [s for s in data.get("sections", []) if s in SECTION_KEYS]
+    sections = list(dict.fromkeys(
+        s for s in data.get("sections", []) if s in SECTION_KEYS))
     custom_sections = _clean_custom_sections(data.get("custom_sections"))
     if not TEMPLATE_KEY.fullmatch(key):
         raise ValueError("模板标识只能使用小写字母、数字、下划线和减号")

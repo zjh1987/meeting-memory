@@ -3,18 +3,19 @@ import json
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.services import settings as settings_service
 from app.storage import (action_repo, db, meeting_repo, project_repo,
                          relation_repo)
 
 
-def _seed(cfg, status="done"):
+def _seed(cfg, status="done", template_key="standard"):
     conn = db.connect(cfg.db_path)
     try:
         pid = project_repo.ensure_project(conn, "项目A")
         mid = meeting_repo.create(
             conn, uid="20261121-100000-abcd", title="三季度进度会",
             project_id=pid, recorded_at="2026-11-21 10:00:00",
-            audio_filename="a.m4a", status=status)
+            audio_filename="a.m4a", template_key=template_key, status=status)
         meeting_repo.update_fields(
             conn, mid,
             transcript=json.dumps([{"idx": 0, "start": 0, "end": 4,
@@ -25,7 +26,10 @@ def _seed(cfg, status="done"):
                 "topics": [{"title": "进度", "points": [], "segment_ids": [0]}],
                 "decisions": [], "actions": [], "open_issues": [], "people": [],
             }, ensure_ascii=False))
-        action_repo.replace(conn, mid, [])
+        action_repo.replace(conn, mid, [{
+            "owner": "王总", "task": "整理问题清单", "due": "本周",
+            "quote": "今天过一下进度。", "segment_ids": [0],
+        }])
     finally:
         conn.close()
     return mid
@@ -69,6 +73,27 @@ def test_relations_section_is_collapsed(cfg):
         html = client.get("/m/20261121-100000-abcd").text
         assert "与以往会议的关联（1 条）" in html
         assert html.count('<details class="transcript">') == 2
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_minutes_follow_template_section_order(cfg):
+    conn = db.connect(cfg.db_path)
+    try:
+        settings_service.save_template(conn, {
+            "key": "ordered", "name": "顺序模板",
+            "sections": ["actions", "summary", "topics"],
+            "hint": "测试顺序", "custom_sections": [],
+        })
+    finally:
+        conn.close()
+    _seed(cfg, template_key="ordered")
+    client = _client(cfg)
+    try:
+        html = client.get("/m/20261121-100000-abcd").text
+        assert (html.index('<h2 class="section-title">待办事项</h2>')
+                < html.index('<h2 class="section-title">摘要</h2>')
+                < html.index('<h2 class="section-title">议题</h2>'))
     finally:
         client.__exit__(None, None, None)
 

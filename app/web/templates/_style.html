@@ -202,6 +202,14 @@
   .hidden { display: none !important; }
   .custom-row { display: grid; grid-template-columns: 130px 1fr 2fr auto;
                 gap: 8px; align-items: end; }
+  .section-order { display: grid; gap: 8px; }
+  .section-order-row { display: flex; align-items: center; justify-content: space-between;
+                       gap: 10px; padding: 6px 10px; border: 1px solid var(--border);
+                       border-radius: 10px; background: var(--surface-muted); }
+  .section-order-row label { display: flex; align-items: center; gap: 8px;
+                             margin: 0; white-space: nowrap; }
+  .section-order-row input[type="checkbox"] { width: auto; margin: 0; }
+  .section-order-row .moves { display: flex; gap: 4px; }
   @media (max-width: 720px) {
     .page-head h1 { font-size: 30px; }
     .card { padding: 20px; border-radius: 16px; }
