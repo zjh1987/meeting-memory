@@ -14,6 +14,7 @@ from app.pipeline import (archive, minutes as minutes_pipeline, quality,
                           relations, transcribe)
 from app.pipeline.minutes import MinutesValidationError
 from app.providers.errors import ProviderError
+from app.services import notifications
 from app.services import settings as settings_service
 from app.services import voiceprints
 from app.storage import action_repo, db, meeting_repo, relation_repo
@@ -31,6 +32,11 @@ def _finalize(cfg: Config, conn, meeting: dict) -> None:
                          progress=state.progress_of(fresh["status"]), **ctx)
     archive.write_meeting(cfg, fresh, html)
     archive.refresh_indices(cfg)
+    try:
+        notifications.enqueue_meeting(cfg, conn, fresh)
+    except Exception:
+        traceback.print_exc()
+        log_event("warn", "notification_enqueue_failed", uid=fresh["uid"])
 
 
 def _minutes_failed(conn, meeting: dict, code: str, message: str) -> None:

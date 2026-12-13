@@ -14,6 +14,7 @@ from app.providers import build_llm
 from app.providers.errors import ProviderError
 from app.pipeline import archive
 from app.services import meetings as meeting_service
+from app.services import notifications
 from app.services import settings as settings_service
 from app.services import users as user_service
 from app.storage import db, meeting_repo, project_repo
@@ -99,6 +100,68 @@ def _masked_llm(profile: dict) -> dict:
         "masked_key": mask_key(profile.get("api_key", "")),
     })
     return data
+
+
+@router.get("/notifications")
+def get_notifications(request: Request):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        return {
+            "settings": notifications.get_settings(conn, mask=True),
+            "contacts": notifications.list_contacts(conn),
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/notifications")
+def save_notifications(request: Request, payload: dict = Body(...)):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        settings = notifications.save_settings(conn, payload)
+        return {"settings": settings, "contacts": notifications.list_contacts(conn)}
+    except ValueError as exc:
+        raise ApiError(400, "invalid_notification_settings", str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.post("/notifications/contacts")
+def save_notification_contacts(request: Request, payload: dict = Body(...)):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        contacts = notifications.save_contacts(conn, payload.get("contacts") or [])
+        return {"contacts": contacts}
+    except ValueError as exc:
+        raise ApiError(400, "invalid_contacts", str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.post("/notifications/test")
+def test_notification(request: Request, payload: dict = Body(...)):
+    cfg = request.app.state.cfg
+    conn = db.connect(cfg.db_path)
+    try:
+        user = conn.execute(
+            "SELECT id, username, display_name, email, wecom_userid"
+            " FROM app_user WHERE id=?", (request.state.user["id"],)
+        ).fetchone()
+        if user is None:
+            raise ApiError(404, "not_found", "账号不存在")
+        message = notifications.send_test(
+            cfg, conn, str(payload.get("channel") or ""), dict(user))
+        return {"message": message}
+    except notifications.NotificationError as exc:
+        raise ApiError(400, "notification_test_failed", str(exc)) from exc
+    except Exception as exc:
+        raise ApiError(400, "notification_test_failed",
+                       f"发送失败：{exc}") from exc
+    finally:
+        conn.close()
 
 
 @router.get("/settings")

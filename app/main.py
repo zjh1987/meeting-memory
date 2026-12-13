@@ -37,10 +37,12 @@ def create_app(cfg: Config | None = None, start_threads: bool = True) -> FastAPI
         threads = []
         if start_threads:
             from app.pipeline import harvester, maintainer, worker
+            from app.services import notifications
             threads = [
                 harvester.start(cfg, stop),
                 worker.start(cfg, stop),
                 maintainer.start(cfg, stop),
+                notifications.start(cfg, stop),
             ]
         yield
         stop.set()

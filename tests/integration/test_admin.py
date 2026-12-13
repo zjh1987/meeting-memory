@@ -63,6 +63,40 @@ def test_admin_hotwords_and_templates(cfg):
     assert resp.status_code == 400
 
 
+def test_notification_settings_and_contacts(cfg):
+    client = _client(cfg)
+    current = client.get("/api/admin/users").json()["current"]
+    settings = client.post("/api/admin/notifications", json={
+        "public_base_url": "https://meeting.example.com/",
+        "email": {"enabled": False, "host": "", "port": 587,
+                  "user": "", "from_addr": "", "tls": True,
+                  "password": ""},
+        "wecom": {"enabled": False, "corp_id": "", "agent_id": "",
+                  "secret": "", "base_url": "https://qyapi.weixin.qq.com"},
+    })
+    assert settings.status_code == 200
+    assert settings.json()["settings"]["public_base_url"] == (
+        "https://meeting.example.com")
+
+    saved = client.post("/api/admin/notifications/contacts", json={
+        "contacts": [{
+            "id": current, "email": "admin@example.com",
+            "wecom_userid": "admin-wecom",
+            "channels": ["email", "wecom"], "enabled": True,
+        }]})
+    assert saved.status_code == 200
+    contact = next(item for item in saved.json()["contacts"]
+                   if item["id"] == current)
+    assert contact["email"] == "admin@example.com"
+    assert contact["channels"] == ["email", "wecom"]
+
+    bad = client.post("/api/admin/notifications/contacts", json={
+        "contacts": [{"id": current, "email": "not-an-email",
+                      "wecom_userid": "", "channels": ["email"],
+                      "enabled": True}]})
+    assert bad.status_code == 400
+
+
 def test_template_supports_custom_section_in_layout(cfg):
     client = _client(cfg)
     resp = client.post("/api/admin/templates", json={

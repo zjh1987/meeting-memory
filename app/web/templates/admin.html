@@ -19,6 +19,7 @@
   <button data-tab="app" data-tip="发布 Android 与 Windows 客户端更新">客户端更新</button>
   <button data-tab="meetings" data-tip="结案、重生成、删除与重建归档">会议管理</button>
   <button data-tab="users" data-tip="管理员账号、密码与成员权限">权限</button>
+  <button data-tab="notify" data-tip="纪要完成后推送邮件或企业微信">通知</button>
 </div>
 
 <!-- 大模型 -->
@@ -441,6 +442,64 @@
   </div>
 </div>
 
+<div class="card tab-panel hidden" id="panel-notify">
+  <h2 class="section-title">纪要完成通知</h2>
+  <p class="muted" style="margin-top:-6px">
+    会议处理完成后，按账号绑定的邮箱或企业微信 UserID 推送摘要与查看链接。
+    通知只包含摘要和链接，不发送完整逐字稿。
+  </p>
+  <div class="field">
+    <label>系统访问地址</label>
+    <input id="notify-base-url" placeholder="https://meeting.example.com">
+    <div class="hint">邮件和企业微信中的链接需要绝对地址，例如 https://meeting.example.com 或 http://192.168.110.14:8000</div>
+  </div>
+
+  <h3 style="font-size:16px;margin:22px 0 12px">邮件 SMTP</h3>
+  <div class="toolbar">
+    <label><input type="checkbox" id="notify-email-enabled"> 启用邮件通知</label>
+    <label><input type="checkbox" id="notify-email-tls"> 使用 TLS / STARTTLS</label>
+  </div>
+  <div class="grid2">
+    <div class="field"><label>SMTP 服务器</label><input id="notify-email-host" placeholder="smtp.example.com"></div>
+    <div class="field"><label>端口</label><input id="notify-email-port" type="number" value="587"></div>
+    <div class="field"><label>登录账号</label><input id="notify-email-user" placeholder="可选"></div>
+    <div class="field"><label>登录密码</label><input id="notify-email-password" type="password" autocomplete="new-password" placeholder="留空表示保持原密码"></div>
+    <div class="field"><label>发件地址</label><input id="notify-email-from" placeholder="meeting@example.com"></div>
+  </div>
+
+  <h3 style="font-size:16px;margin:22px 0 12px">企业微信应用消息</h3>
+  <div class="toolbar">
+    <label><input type="checkbox" id="notify-wecom-enabled"> 启用企业微信通知</label>
+  </div>
+  <div class="grid2">
+    <div class="field"><label>企业 ID（corpid）</label><input id="notify-wecom-corp" placeholder="ww..."></div>
+    <div class="field"><label>应用 AgentId</label><input id="notify-wecom-agent" placeholder="1000002"></div>
+    <div class="field"><label>应用 Secret</label><input id="notify-wecom-secret" type="password" autocomplete="new-password" placeholder="留空表示保持原值"></div>
+    <div class="field"><label>接口地址</label><input id="notify-wecom-base" value="https://qyapi.weixin.qq.com"></div>
+  </div>
+  <div class="toolbar">
+    <button class="btn" id="notify-save" data-tip="保存邮件与企业微信配置">保存通知配置</button>
+    <button class="btn ghost small" id="notify-test-email">测试邮件</button>
+    <button class="btn ghost small" id="notify-test-wecom">测试企业微信</button>
+    <span id="notify-status" class="muted"></span>
+  </div>
+
+  <h3 style="font-size:16px;margin:26px 0 12px">账号联系方式</h3>
+  <p class="muted" style="margin-top:-6px">
+    只有启用的账号才会收到纪要完成通知；邮箱和企业微信至少填写一项。
+  </p>
+  <div style="overflow-x:auto">
+    <table>
+      <thead><tr><th>账号</th><th>邮箱</th><th>企业微信 UserID</th><th>通道</th><th>启用</th></tr></thead>
+      <tbody id="notify-contacts"></tbody>
+    </table>
+  </div>
+  <div class="toolbar">
+    <button class="btn" id="notify-contacts-save" data-tip="保存所有账号的联系方式">保存联系方式</button>
+    <span id="notify-contacts-status" class="muted"></span>
+  </div>
+</div>
+
 <div id="regen-modal"
      style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.38);z-index:120;align-items:center;justify-content:center">
   <div class="card" style="width:min(440px,92vw);margin:0">
@@ -587,6 +646,11 @@ async function loadSettings() {
 
   $("hotwords-text").value = data.hotwords.join("\n");
   renderTemplates(data.templates);
+  try {
+    await loadNotifications();
+  } catch (err) {
+    setStatus("notify-status", err.message, true);
+  }
 }
 
 $("llm-profiles").addEventListener("click", async (event) => {
@@ -1293,6 +1357,109 @@ async function loadUsers() {
       </tr>`;
   }).join("");
 }
+
+async function loadNotifications() {
+  const data = await api("/api/admin/notifications");
+  const settings = data.settings;
+  $("notify-base-url").value = settings.public_base_url || "";
+  $("notify-email-enabled").checked = settings.email.enabled;
+  $("notify-email-host").value = settings.email.host || "";
+  $("notify-email-port").value = settings.email.port || 587;
+  $("notify-email-user").value = settings.email.user || "";
+  $("notify-email-from").value = settings.email.from_addr || "";
+  $("notify-email-tls").checked = settings.email.tls;
+  $("notify-email-password").value = "";
+  $("notify-email-password").placeholder = settings.email.has_password
+    ? "已配置，留空保持不变" : "SMTP 登录密码";
+  $("notify-wecom-enabled").checked = settings.wecom.enabled;
+  $("notify-wecom-corp").value = settings.wecom.corp_id || "";
+  $("notify-wecom-agent").value = settings.wecom.agent_id || "";
+  $("notify-wecom-base").value = settings.wecom.base_url
+    || "https://qyapi.weixin.qq.com";
+  $("notify-wecom-secret").value = "";
+  $("notify-wecom-secret").placeholder = settings.wecom.has_secret
+    ? "已配置，留空保持不变" : "应用 Secret";
+  $("notify-contacts").innerHTML = (data.contacts || []).map(contact => `
+    <tr data-id="${contact.id}">
+      <td><strong>${esc(contact.username)}</strong>
+          <div class="muted">${esc(contact.display_name)}</div></td>
+      <td><input data-contact-email value="${esc(contact.email)}"
+                 placeholder="name@example.com" style="min-width:190px"></td>
+      <td><input data-contact-wecom value="${esc(contact.wecom_userid)}"
+                 placeholder="企业微信 UserID" style="min-width:150px"></td>
+      <td style="white-space:nowrap">
+        <label><input type="checkbox" data-channel-email
+          ${contact.channels.includes("email") ? "checked" : ""}> 邮件</label>
+        <label><input type="checkbox" data-channel-wecom
+          ${contact.channels.includes("wecom") ? "checked" : ""}> 企微</label>
+      </td>
+      <td><label><input type="checkbox" data-contact-enabled
+        ${contact.enabled ? "checked" : ""}> 启用</label></td>
+    </tr>`).join("");
+}
+
+function notifySettingsPayload() {
+  return {
+    public_base_url: $("notify-base-url").value.trim(),
+    email: {
+      enabled: $("notify-email-enabled").checked,
+      host: $("notify-email-host").value.trim(),
+      port: Number($("notify-email-port").value || 587),
+      user: $("notify-email-user").value.trim(),
+      from_addr: $("notify-email-from").value.trim(),
+      tls: $("notify-email-tls").checked,
+      password: $("notify-email-password").value
+    },
+    wecom: {
+      enabled: $("notify-wecom-enabled").checked,
+      corp_id: $("notify-wecom-corp").value.trim(),
+      agent_id: $("notify-wecom-agent").value.trim(),
+      secret: $("notify-wecom-secret").value,
+      base_url: $("notify-wecom-base").value.trim()
+    }
+  };
+}
+
+$("notify-save").addEventListener("click", async () => {
+  try {
+    await api("/api/admin/notifications", {
+      method: "POST", body: JSON.stringify(notifySettingsPayload())});
+    setStatus("notify-status", "通知配置已保存");
+    await loadNotifications();
+  } catch (err) { setStatus("notify-status", err.message, true); }
+});
+
+async function testNotification(channel) {
+  const label = channel === "email" ? "邮件" : "企业微信";
+  setStatus("notify-status", `正在发送${label}测试…`);
+  try {
+    const data = await api("/api/admin/notifications/test", {
+      method: "POST", body: JSON.stringify({channel})});
+    setStatus("notify-status", data.message);
+  } catch (err) { setStatus("notify-status", err.message, true); }
+}
+$("notify-test-email").addEventListener("click", () => testNotification("email"));
+$("notify-test-wecom").addEventListener("click", () => testNotification("wecom"));
+
+$("notify-contacts-save").addEventListener("click", async () => {
+  const contacts = Array.from(document.querySelectorAll("#notify-contacts tr"))
+    .map(row => ({
+      id: Number(row.dataset.id),
+      email: row.querySelector("[data-contact-email]").value.trim(),
+      wecom_userid: row.querySelector("[data-contact-wecom]").value.trim(),
+      channels: [
+        row.querySelector("[data-channel-email]").checked ? "email" : "",
+        row.querySelector("[data-channel-wecom]").checked ? "wecom" : ""
+      ].filter(Boolean),
+      enabled: row.querySelector("[data-contact-enabled]").checked
+    }));
+  try {
+    await api("/api/admin/notifications/contacts", {
+      method: "POST", body: JSON.stringify({contacts})});
+    setStatus("notify-contacts-status", "联系方式已保存");
+  } catch (err) { setStatus("notify-contacts-status", err.message, true); }
+});
+
 $("users-list").addEventListener("click", async (event) => {
   const reset = event.target.closest("button[data-reset]");
   const role = event.target.closest("button[data-role]");
