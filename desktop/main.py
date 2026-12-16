@@ -42,8 +42,11 @@ GREEN = "#34C759"
 ORANGE = "#FF9500"
 SEPARATOR = "#E5E5EA"
 KEY_COLOR = "#FF00FF"
+IS_WINDOWS = os.name == "nt"
 
-FAMILY = "Microsoft YaHei UI"
+FAMILY = "Microsoft YaHei UI" if IS_WINDOWS else "Noto Sans CJK SC"
+NUMBER_FAMILY = "Segoe UI" if IS_WINDOWS else FAMILY
+
 STATUS_TEXT = {
     "uploading": "接收中",
     "pending": "排队中",
@@ -83,15 +86,18 @@ class MiniRecorder:
 
     def __init__(self, app: "RecorderApp"):
         self.app = app
+        # Linux 没有 -transparentcolor，用深色底代替透明色，避免出现洋红方块。
+        self.backdrop = KEY_COLOR if IS_WINDOWS else "#1C1C1E"
         self.window = tk.Toplevel(app.root)
         self.window.overrideredirect(True)
         self.window.attributes("-topmost", True)
         self.window.attributes("-alpha", 0.9)
-        self.window.configure(bg=KEY_COLOR)
-        try:
-            self.window.attributes("-transparentcolor", KEY_COLOR)
-        except tk.TclError:
-            pass
+        self.window.configure(bg=self.backdrop)
+        if IS_WINDOWS:
+            try:
+                self.window.attributes("-transparentcolor", KEY_COLOR)
+            except tk.TclError:
+                pass
         screen_w = self.window.winfo_screenwidth()
         screen_h = self.window.winfo_screenheight()
         x = max(12, screen_w - self.SIZE - 36)
@@ -99,7 +105,7 @@ class MiniRecorder:
         self.window.geometry(f"{self.SIZE}x{self.SIZE}+{x}+{y}")
 
         self.canvas = tk.Canvas(self.window, width=self.SIZE,
-                                height=self.SIZE, bg=KEY_COLOR,
+                                height=self.SIZE, bg=self.backdrop,
                                 highlightthickness=0, bd=0)
         self.canvas.pack()
         center = self.SIZE // 2
@@ -108,7 +114,7 @@ class MiniRecorder:
             outline="#3A3A3C", width=2, tags=("drag",))
         self.timer = self.canvas.create_text(
             center, 42, text="00:00", fill="#FFFFFF",
-            font=("Segoe UI", 17, "bold"), tags=("drag", "timer"))
+            font=(NUMBER_FAMILY, 17, "bold"), tags=("drag", "timer"))
         self.state_text = self.canvas.create_text(
             center, 62, text="录音中", fill="#AEAEB2",
             font=(FAMILY, 8), tags=("drag",))
@@ -118,7 +124,7 @@ class MiniRecorder:
             fill="#2C2C2E", outline="", tags=("pause",))
         self.pause_icon = self.canvas.create_text(
             pause_x, y, text="Ⅱ", fill="#FFFFFF",
-            font=("Segoe UI Symbol", 10), tags=("pause",))
+            font=(NUMBER_FAMILY, 10), tags=("pause",))
         stop_x = 79
         self.stop_bg = self.canvas.create_oval(
             stop_x - 12, y - 12, stop_x + 12, y + 12,
@@ -250,8 +256,15 @@ class RecorderApp:
     def _set_icon(self) -> None:
         icon = resource_path("assets/app.ico")
         try:
-            if icon.is_file():
+            if IS_WINDOWS and icon.is_file():
                 self.root.iconbitmap(default=str(icon))
+        except Exception:
+            pass
+        try:
+            png = resource_path("assets/tray.png")
+            if not IS_WINDOWS and png.is_file():
+                self._icon_photo = tk.PhotoImage(file=str(png))
+                self.root.iconphoto(True, self._icon_photo)
         except Exception:
             pass
 
@@ -261,7 +274,8 @@ class RecorderApp:
         self.font_body = ctk.CTkFont(family=FAMILY, size=13)
         self.font_small = ctk.CTkFont(family=FAMILY, size=11)
         self.font_tiny = ctk.CTkFont(family=FAMILY, size=10)
-        self.font_timer = ctk.CTkFont(family="Segoe UI", size=38, weight="bold")
+        self.font_timer = ctk.CTkFont(family=NUMBER_FAMILY, size=38,
+                                      weight="bold")
         self.font_button = ctk.CTkFont(family=FAMILY, size=13, weight="bold")
 
     def _build_ui(self) -> None:
@@ -564,6 +578,8 @@ class RecorderApp:
     def _auto_check_update(self) -> None:
         if self.closing or self.update_checking or self.update_downloading:
             return
+        if not IS_WINDOWS:
+            return
         server = self._update_server()
         if not server:
             return
@@ -614,8 +630,10 @@ class RecorderApp:
             if manual:
                 messagebox.showinfo(
                     APP_TITLE,
-                    f"发现新版本 v{info.version}。\n\n"
-                    "源码运行模式不支持自动替换，请使用打包后的 exe。",
+                    f"发现新版本 v{info.version}。\n\n" + (
+                        "Linux 版请手动更新：重新获取最新安装包后运行 install.sh。"
+                        if not IS_WINDOWS else
+                        "源码运行模式不支持自动替换，请使用打包后的 exe。"),
                     parent=self.root)
             return
         if self.recorder.active:
@@ -708,7 +726,11 @@ class RecorderApp:
                          daemon=True).start()
 
     def _auto_login(self, session: dict) -> None:
-        if session.get("host") != urlsplit(self.config.server).hostname:
+        primary_host = urlsplit(self.config.server).hostname or ""
+        fallback_host = urlsplit(self.config.fallback_server).hostname or ""
+        session_host = (session.get("host") or "").strip().lower()
+        known = {host.lower() for host in (primary_host, fallback_host) if host}
+        if session_host and session_host not in known:
             clear_session()
             self.post(self._set_login_status,
                       "登录状态与当前服务器不一致，请重新登录")
@@ -716,7 +738,9 @@ class RecorderApp:
         try:
             api = ApiClient(self.config.server, self.config.trust_self_signed,
                             self.config.fallback_server)
-            api.set_cookie(session.get("cookie", ""), session.get("host", ""))
+            api.set_cookie(session.get("cookie", ""), session_host)
+            # 上次通过外网登录时优先走外网，避免每次启动都先等内网超时。
+            api.prefer_host(session_host)
             me = api.me()
         except ApiError as exc:
             if exc.status == 401:
@@ -741,7 +765,7 @@ class RecorderApp:
             self._set_login_status("请填写服务器地址和账号", "error")
             return
         self.login_btn.configure(state="disabled", text="正在登录…")
-        self._set_login_status("正在连接服务器…")
+        self._set_login_status("正在依次尝试内网、外网地址…")
         threading.Thread(target=self._login_worker,
                          args=(server, fallback, username, password),
                          daemon=True).start()
@@ -779,7 +803,7 @@ class RecorderApp:
         self.config.trust_self_signed = bool(self.trust_var.get())
         save_config(self.config)
         if self.config.remember:
-            save_session(api.cookie(), api.host, self.config.username)
+            save_session(api.cookie(), api.active_host, self.config.username)
         else:
             clear_session()
         role = "管理员" if me.get("role") == "admin" else "成员"
@@ -905,7 +929,7 @@ class RecorderApp:
         self.device_by_label = {item.label: item for item in devices}
         labels = [item.label for item in devices]
         self.device_menu.configure(values=labels or [""])
-        wanted = self.config.device or default_device_key(devices)
+        wanted = (self.config.device or default_device_key(devices))[:31]
         selected = ""
         for item in devices:
             if item.key == wanted:
@@ -1541,6 +1565,18 @@ def run_self_test() -> int:
 
 
 def acquire_single_instance():
+    if not IS_WINDOWS:
+        # Linux 用文件锁保证单实例；返回值持有打开的句柄，进程退出后自动释放。
+        try:
+            import fcntl
+            lock_path = logs_dir().parent / "instance.lock"
+            handle = open(lock_path, "w")
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except OSError:
+            return None
+        except Exception:
+            return object()
     try:
         import ctypes
         handle = ctypes.windll.kernel32.CreateMutexW(

@@ -60,24 +60,34 @@ public class LoginActivity extends AppCompatActivity {
         setBusy(true, "正在连接…");
         boolean trust = binding.cbSelfSigned.isChecked();
         executor.execute(() -> {
-            ApiClient.TestResult result = ApiClient.testConnection(
+            ApiClient.TestResult internal = ApiClient.testConnection(
                     getApplicationContext(), base, trust);
-            String prefix = "";
-            if (!result.ok && !fallback.isEmpty()) {
-                ApiClient.TestResult alternate = ApiClient.testConnection(
-                        getApplicationContext(), fallback, trust);
-                prefix = "内网地址不可用，已测试外网地址。\n";
-                result = alternate;
-            }
-            final String head = prefix;
-            final ApiClient.TestResult checked = result;
+            ApiClient.TestResult external = fallback.isEmpty() ? null
+                    : ApiClient.testConnection(
+                    getApplicationContext(), fallback, trust);
             runOnUiThread(() -> {
                 setBusy(false, "");
-                String text = head + checked.message;
-                if (checked.fingerprint != null && !checked.fingerprint.isEmpty()) {
-                    text += "\n证书 SHA-256：" + checked.fingerprint;
+                if (external == null) {
+                    String text = internal.message;
+                    if (internal.fingerprint != null && !internal.fingerprint.isEmpty()) {
+                        text += "\n证书 SHA-256：" + internal.fingerprint;
+                    }
+                    showResult(text, internal.ok);
+                    return;
                 }
-                showResult(text, checked.ok);
+                StringBuilder text = new StringBuilder();
+                text.append("内网：").append(internal.message);
+                if (internal.fingerprint != null && !internal.fingerprint.isEmpty()) {
+                    text.append("（证书 ").append(internal.fingerprint).append("）");
+                }
+                text.append("\n外网：").append(external.message);
+                if (external.fingerprint != null && !external.fingerprint.isEmpty()) {
+                    text.append("（证书 ").append(external.fingerprint).append("）");
+                }
+                if (!internal.ok && !external.ok) {
+                    text.append("\n两条线路都不可用，请检查地址、端口与网络。");
+                }
+                showResult(text.toString(), internal.ok || external.ok);
             });
         });
     }

@@ -275,7 +275,8 @@ public class RecordingService extends Service implements WavRecorder.Listener {
                     Toast.LENGTH_LONG).show();
             return;
         }
-        if (enqueueUpload && prefs.autoUpload() && finishedRow > 0) {
+        if (enqueueUpload && prefs.autoUpload() && prefs.isConfigured()
+                && finishedRow > 0) {
             UploadWorker.enqueue(this, finishedRow, false);
         } else {
             Notifications.recordingSaved(this, finishedTitle, duration);

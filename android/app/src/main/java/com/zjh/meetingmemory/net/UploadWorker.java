@@ -73,11 +73,15 @@ public class UploadWorker extends Worker {
     /** 进程被系统终止后，把停在“上传中”的录音重新排队。 */
     public static void recoverInterrupted(Context context) {
         try {
+            AppPrefs prefs = new AppPrefs(context);
             LocalStore store = LocalStore.get(context);
             for (LocalRecording item : store.listAll()) {
                 if (LocalRecording.UPLOADING.equals(item.state)) {
+                    // 未登录时只恢复成本地待上传，等登录后由 resumeAuthPending 入队。
                     store.setState(item.id, LocalRecording.READY, "");
-                    enqueue(context, item.id, false);
+                    if (prefs.isConfigured()) {
+                        enqueue(context, item.id, false);
+                    }
                 }
             }
         } catch (Exception ignored) {

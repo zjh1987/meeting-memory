@@ -67,10 +67,27 @@ class ApiClient:
     def active_base(self) -> str:
         return self.active
 
+    @property
+    def active_host(self) -> str:
+        return urlsplit(self.active).hostname or ""
+
+    def prefer_host(self, host: str) -> None:
+        """按上次成功登录的线路恢复当前地址。"""
+        host = (host or "").strip().lower()
+        if host and urlsplit(self.fallback).hostname == host:
+            self.active = self.fallback
+
     def _alternate(self) -> str:
         if self.active == self.base:
             return self.fallback
         return self.base
+
+    def _address_label(self, base: str) -> str:
+        if self.fallback and base == self.fallback and base != self.base:
+            return "外网地址"
+        if self.fallback and base == self.base:
+            return "内网地址"
+        return "服务器地址"
 
     def _remember_cookie(self) -> None:
         value = self.cookie()
@@ -85,46 +102,60 @@ class ApiClient:
         candidates = [self.base]
         if self.fallback and self.fallback != self.base:
             candidates.append(self.fallback)
-        last_message = ""
+        failures: list[str] = []
+        auth_failed = False
+        rate_limited = False
         for base in candidates:
+            label = self._address_label(base)
             try:
                 response = self.session.post(
                     base + "/login",
                     data={"username": username, "password": password},
-                    timeout=(8, 20),
+                    timeout=(6, 20),
                     allow_redirects=False,
                 )
             except requests.RequestException as exc:
-                last_message = friendly_network_error(exc)
+                failures.append(f"{label}：{friendly_network_error(exc)}")
                 continue
             if response.status_code == 401:
-                raise ApiError("账号或密码不正确", 401)
+                # 内网地址也可能被别的设备占用而返回 401，继续尝试另一条线路。
+                auth_failed = True
+                failures.append(f"{label}：账号或密码不正确")
+                continue
             if response.status_code == 429:
-                raise ApiError("登录尝试过于频繁，请稍后再试", 429)
+                rate_limited = True
+                failures.append(f"{label}：登录尝试过于频繁")
+                continue
             if response.status_code >= 400:
-                last_message = self._error_message(response)
+                failures.append(
+                    f"{label}：{self._error_message(response)}")
                 continue
             if not self.session.cookies.get("mm_session"):
-                last_message = "登录失败：服务器没有返回会话"
+                failures.append(f"{label}：服务器没有返回会话")
                 continue
             try:
                 probe = self.session.get(base + "/api/projects",
-                                         timeout=(8, 20))
+                                         timeout=(6, 20))
             except requests.RequestException as exc:
-                last_message = friendly_network_error(exc)
+                self.session.cookies.clear()
+                failures.append(f"{label}：{friendly_network_error(exc)}")
                 continue
             if probe.status_code == 401:
                 self.session.cookies.clear()
-                last_message = "登录后校验失败，请重试"
+                failures.append(f"{label}：登录后校验失败")
                 continue
             if probe.status_code >= 400:
                 self.session.cookies.clear()
-                last_message = f"服务器返回 {probe.status_code}"
+                failures.append(f"{label}：服务器返回 {probe.status_code}")
                 continue
             self.active = base
             self._remember_cookie()
             return
-        raise ApiError(last_message or "无法连接服务器")
+        if auth_failed:
+            raise ApiError("账号或密码不正确", 401)
+        if rate_limited:
+            raise ApiError("登录尝试过于频繁，请稍后再试", 429)
+        raise ApiError("；".join(failures) or "无法连接服务器")
 
     def me(self) -> dict:
         return self._get("/api/me")
@@ -211,27 +242,37 @@ class ApiClient:
         except ValueError as exc:
             raise ApiError("服务器返回了无法识别的内容") from exc
 
+    _FAILOVER_STATUS = {401, 502, 503, 504}
+
     def _get(self, path: str) -> dict:
-        try:
-            response = self.session.get(self.active + path, timeout=(8, 30))
-        except requests.RequestException as exc:
-            alternate = self._alternate()
-            if not alternate:
-                raise ApiError(friendly_network_error(exc)) from exc
-            self.active = alternate
+        bases = [self.active]
+        alternate = self._alternate()
+        if alternate:
+            bases.append(alternate)
+        last_error: ApiError | None = None
+        for base in bases:
             try:
-                response = self.session.get(alternate + path,
-                                            timeout=(8, 30))
-            except requests.RequestException as retry_exc:
-                raise ApiError(friendly_network_error(retry_exc)) from retry_exc
-        if response.status_code == 401:
-            raise ApiError("登录已过期，请重新登录", 401)
-        if response.status_code >= 400:
-            raise ApiError(self._error_message(response), response.status_code)
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise ApiError("服务器返回了无法识别的内容") from exc
+                response = self.session.get(base + path, timeout=(8, 30))
+            except requests.RequestException as exc:
+                last_error = ApiError(friendly_network_error(exc))
+                continue
+            if response.status_code == 401:
+                last_error = ApiError("登录已过期，请重新登录", 401)
+                continue
+            if response.status_code >= 400:
+                last_error = ApiError(self._error_message(response),
+                                      response.status_code)
+                if response.status_code in self._FAILOVER_STATUS:
+                    continue
+                raise last_error
+            try:
+                data = response.json()
+            except ValueError:
+                last_error = ApiError("服务器返回了无法识别的内容")
+                continue
+            self.active = base
+            return data
+        raise last_error or ApiError("无法连接服务器")
 
     def cookie(self) -> str:
         try:

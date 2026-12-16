@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=会议记忆录音端
+Comment=会议录音并自动上传转写
+Exec=MeetingMemoryRecorder
+Icon=audio-input-microphone
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;
+StartupWMClass=MeetingMemoryRecorder

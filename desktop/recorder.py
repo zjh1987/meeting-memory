@@ -1,6 +1,7 @@
 """16 kHz 单声道 WAV 录音与设备枚举。"""
 
 import queue
+import re
 import struct
 import threading
 import wave
@@ -30,6 +31,51 @@ class InputDevice:
     label: str
     max_channels: int
     default_rate: float
+    kind: str = "其他"
+    host: str = ""
+    is_default: bool = False
+
+
+_HOST_RANK = {
+    "Windows WASAPI": 0,
+    "Windows DirectSound": 1,
+    "MME": 2,
+    "Windows WDM-KS": 3,
+}
+_EXTERNAL_HINTS = (
+    "usb", "bluetooth", "蓝牙", "wireless", "无线", "headset", "耳机",
+    "耳麦", "webcam", "摄像头", "hdmi", "line in", "线路输入",
+    "audio interface", "声卡", "拾音", "microphone usb",
+)
+_BUILTIN_HINTS = (
+    "realtek", "microphone array", "麦克风阵列", "internal", "内置",
+    "laptop", "笔记本", "high definition audio", "smartsound",
+)
+_LOOPBACK_HINTS = ("立体声混音", "stereo mix", "what u hear", "loopback")
+
+
+def _normalized_name(name: str) -> str:
+    return re.sub(r"\s+", " ", str(name or "")).strip().lower()
+
+
+def _device_key(name: str) -> str:
+    # Windows MME 会把设备名截断到 31 个字符，用前缀作合并键，
+    # 避免同一支拾音器在 MME/WASAPI 下显示成两项。
+    return _normalized_name(name)[:31]
+
+
+def _device_kind(name: str) -> str:
+    value = _normalized_name(name)
+    if any(hint in value for hint in _EXTERNAL_HINTS):
+        return "外接"
+    if any(hint in value for hint in _BUILTIN_HINTS):
+        return "本机"
+    return "其他"
+
+
+def _is_loopback(name: str) -> bool:
+    value = _normalized_name(name)
+    return any(hint in value for hint in _LOOPBACK_HINTS)
 
 
 def list_input_devices() -> list[InputDevice]:
@@ -41,26 +87,64 @@ def list_input_devices() -> list[InputDevice]:
         default_index = sd.default.device[0]
     except Exception as exc:
         raise RecorderError(f"无法读取录音设备：{exc}") from exc
-    result: list[InputDevice] = []
+
+    # 同一物理设备常同时出现在 MME、DirectSound、WASAPI、WDM-KS 下，
+    # 按规范化名称合并，只保留优先级最高、且最可能是默认设备的一条。
+    grouped: dict[str, tuple[InputDevice, int]] = {}
     for index, device in enumerate(devices):
         if device.get("max_input_channels", 0) <= 0:
             continue
+        name = str(device.get("name") or "").strip()
+        if not name or _is_loopback(name):
+            continue
         host = hostapis[device["hostapi"]]["name"]
-        key = f"{device['name']} · {host}"
-        label = key + ("（系统默认）" if index == default_index else "")
-        result.append(InputDevice(
+        key = _device_key(name)
+        rank = _HOST_RANK.get(host, 9)
+        is_default = index == default_index
+        item = InputDevice(
             index=index,
             key=key,
-            label=label,
+            label=name,
             max_channels=int(device["max_input_channels"]),
             default_rate=float(device.get("default_samplerate") or 48000),
-        ))
+            kind=_device_kind(name),
+            host=host,
+            is_default=is_default,
+        )
+        previous = grouped.get(key)
+        if previous is None:
+            grouped[key] = (item, rank)
+            continue
+        old_item, old_rank = previous
+        # 默认设备优先；其次选择 WASAPI/DirectSound 等更低延迟的宿主接口。
+        if (is_default and not old_item.is_default) or (
+                is_default == old_item.is_default and rank < old_rank):
+            item.is_default = item.is_default or old_item.is_default
+            item.kind = _device_kind(item.label)
+            if len(name) < len(old_item.label):
+                item.label = old_item.label
+            grouped[key] = (item, rank)
+        else:
+            old_item.is_default = old_item.is_default or is_default
+            if len(name) > len(old_item.label):
+                old_item.label = name
+
+    result = [item for item, _ in grouped.values()]
+    kind_order = {"外接": 0, "本机": 1, "其他": 2}
+    result.sort(key=lambda item: (
+        kind_order.get(item.kind, 3),
+        0 if item.is_default else 1,
+        item.label.lower(),
+    ))
+    for item in result:
+        suffix = "（系统默认）" if item.is_default else ""
+        item.label = f"[{item.kind}] {item.label}{suffix}"
     return result
 
 
 def default_device_key(devices: list[InputDevice]) -> str:
     for device in devices:
-        if device.label.endswith("（系统默认）"):
+        if device.is_default:
             return device.key
     return devices[0].key if devices else ""
 

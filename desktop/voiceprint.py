@@ -1,6 +1,7 @@
 """声纹登记窗口：照读文本、直接用麦克风录音并上传。"""
 
 import logging
+import os
 import tempfile
 import threading
 import time
@@ -24,7 +25,7 @@ DANGER = "#FF3B30"
 DANGER_HOVER = "#D92D22"
 GREEN = "#34C759"
 SEPARATOR = "#E5E5EA"
-FAMILY = "Microsoft YaHei UI"
+FAMILY = "Microsoft YaHei UI" if os.name == "nt" else "Noto Sans CJK SC"
 MAX_SECONDS = 45
 
 FALLBACK_PASSAGE = (
@@ -94,7 +95,7 @@ class VoiceprintDialog:
 
         self.timer_label = ctk.CTkLabel(
             body, text="00:00", text_color=TEXT,
-            font=ctk.CTkFont(family="Segoe UI", size=26, weight="bold"))
+            font=ctk.CTkFont(family=FAMILY, size=26, weight="bold"))
         self.timer_label.pack(pady=(10, 2))
         self.level_bar = ctk.CTkProgressBar(
             body, height=6, corner_radius=3, fg_color=SEPARATOR,

@@ -386,7 +386,7 @@
   <div class="grid2">
     <div class="field">
       <label>登录账号</label>
-      <input id="user-username" placeholder="2-32 位字母、数字、点、下划线或减号">
+      <input id="user-username" placeholder="2-32 位字母、数字、中文、点、下划线或减号">
     </div>
     <div class="field">
       <label>显示名</label>
@@ -413,7 +413,7 @@
   <h3 style="font-size:16px;margin:26px 0 12px">批量导入账号</h3>
   <p class="muted" style="margin-top:-6px">
     CSV 列：username,display_name,password,role。role 填 member 或 admin；单次最多 200 个。
-    请用 Excel“另存为 CSV UTF-8”，避免中文显示名乱码。
+    支持 UTF-8 与 Excel 常见的 GBK/GB18030 编码；如中文仍异常，建议另存为 CSV UTF-8。
   </p>
   <div class="toolbar">
     <a class="btn ghost small" href="/api/admin/users/template.csv"
@@ -1541,12 +1541,17 @@ $("user-import").addEventListener("click", async () => {
     return;
   }
   try {
-    const text = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("读取 CSV 文件失败"));
-      reader.readAsText(file);
-    });
+    const buffer = await file.arrayBuffer();
+    let text;
+    try {
+      text = new TextDecoder("utf-8", {fatal: true}).decode(buffer);
+    } catch (_) {
+      try {
+        text = new TextDecoder("gb18030").decode(buffer);
+      } catch (_) {
+        throw new Error("无法识别 CSV 编码，请另存为 UTF-8 或 GB18030");
+      }
+    }
     const rows = parseCsv(text.replace(/^\uFEFF/, ""));
     if (rows.length < 2) throw new Error("CSV 中没有账号数据");
     const header = rows[0].map(value => value.trim().toLowerCase());

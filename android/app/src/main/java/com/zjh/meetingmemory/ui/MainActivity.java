@@ -42,11 +42,6 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new AppPrefs(this);
-        if (!prefs.isConfigured()) {
-            startActivity(new Intent(this, LoginActivity.class));
-            finish();
-            return;
-        }
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
 
@@ -75,6 +70,10 @@ public class MainActivity extends AppCompatActivity {
             initial = TAG_WEB;
         } else if ("settings".equals(requested)) {
             initial = TAG_SETTINGS;
+        }
+        if (!prefs.isConfigured()
+                && (TAG_MEETINGS.equals(initial) || TAG_WEB.equals(initial))) {
+            initial = TAG_RECORD;
         }
         showTab(initial);
         if (TAG_MEETINGS.equals(initial)) {
@@ -113,11 +112,6 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (!prefs.isConfigured()) {
-            startActivity(new Intent(this, LoginActivity.class));
-            finish();
-            return;
-        }
         handler.removeCallbacks(badgeTicker);
         handler.post(badgeTicker);
     }
@@ -151,6 +145,22 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showTab(String tag) {
+        if (!prefs.isConfigured()
+                && (TAG_MEETINGS.equals(tag) || TAG_WEB.equals(tag))) {
+            // 未登录也能录音；会议列表与网页需要登录后才能使用。
+            if (!TAG_RECORD.equals(currentTag)) {
+                showTab(TAG_RECORD);
+                binding.bottomNav.setSelectedItemId(R.id.nav_record);
+            }
+            com.google.android.material.snackbar.Snackbar.make(
+                    binding.getRoot(), "登录后可查看会议与网页，录音无需登录",
+                    com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
+                    .setAction("登录", view -> startActivity(
+                            new Intent(this, LoginActivity.class)
+                                    .putExtra("from_settings", true)))
+                    .show();
+            return;
+        }
         if (tag.equals(currentTag)) {
             return;
         }

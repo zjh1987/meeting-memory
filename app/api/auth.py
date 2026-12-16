@@ -65,20 +65,26 @@ def can_access_meeting(user: dict | None, meeting: dict | None) -> bool:
 
 
 class LoginLimiter:
+    """只统计失败次数：同一出口 IP 的正常登录（含内网/外网各一次）不占配额。"""
+
     def __init__(self, max_attempts: int = 5, window_sec: int = 60):
         self.max_attempts = max_attempts
         self.window_sec = window_sec
         self._hits: dict[str, deque] = defaultdict(deque)
 
-    def allow(self, ip: str, now: float | None = None) -> bool:
-        moment = time.time() if now is None else now
+    def _recent(self, ip: str, moment: float) -> deque:
         hits = self._hits[ip]
         while hits and hits[0] <= moment - self.window_sec:
             hits.popleft()
-        if len(hits) >= self.max_attempts:
-            return False
-        hits.append(moment)
-        return True
+        return hits
+
+    def allow(self, ip: str, now: float | None = None) -> bool:
+        moment = time.time() if now is None else now
+        return len(self._recent(ip, moment)) < self.max_attempts
+
+    def record_failure(self, ip: str, now: float | None = None) -> None:
+        moment = time.time() if now is None else now
+        self._recent(ip, moment).append(moment)
 
 
 @router.get("/login", response_class=HTMLResponse)
@@ -110,6 +116,7 @@ def login_submit(request: Request, username: str = Form("admin"),
     finally:
         conn.close()
     if user is None:
+        request.app.state.limiter.record_failure(ip)
         return HTMLResponse(
             render.render("login.html", error="账号或密码不正确",
                           standalone=True, username=username),

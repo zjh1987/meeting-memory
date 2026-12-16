@@ -320,7 +320,7 @@ public class RecordFragment extends Fragment {
 
     private void refreshFromServer() {
         if (!prefs.isConfigured()) {
-            setServerState(false, "未登录，请先登录服务器");
+            setServerState(false, "未登录 · 可先录音，登录后自动上传并转写");
             return;
         }
         long started = System.currentTimeMillis();
@@ -657,12 +657,9 @@ public class RecordFragment extends Fragment {
     }
 
     private void requestStart() {
-        if (!prefs.isConfigured()) {
-            openLogin();
-            return;
-        }
+        // 未登录也允许录音：录音先保存在本机，登录后由 UploadWorker 自动上传。
         String project = binding.actProject.getText().toString().trim();
-        if (project.isEmpty()) {
+        if (project.isEmpty() && prefs.isConfigured()) {
             binding.tilProject.setError(getString(R.string.project_required));
             return;
         }
@@ -686,10 +683,14 @@ public class RecordFragment extends Fragment {
             return;
         }
         String project = binding.actProject.getText().toString().trim();
-        if (project.isEmpty()) {
+        if (project.isEmpty() && prefs.isConfigured()) {
             binding.tilProject.setError(getString(R.string.project_required));
             return;
         }
+        if (project.isEmpty()) {
+            project = "未分类";
+        }
+        binding.tilProject.setError(null);
         long free = RecordingFiles.dir(requireContext()).getUsableSpace();
         if (free < MIN_FREE_BYTES) {
             new MaterialAlertDialogBuilder(requireContext())
@@ -724,13 +725,24 @@ public class RecordFragment extends Fragment {
 
     private void confirmStop() {
         boolean auto = prefs.autoUpload();
+        boolean online = prefs.isConfigured();
+        String message;
+        String positive;
+        if (!online) {
+            message = "当前未登录，结束后会先保存在本机；登录账号后会自动上传并生成纪要。";
+            positive = "结束并保存";
+        } else if (auto) {
+            message = "结束后会自动上传到服务器，并生成结构化纪要。";
+            positive = "结束并上传";
+        } else {
+            message = "结束后会保存在本机，你可以稍后手动上传。";
+            positive = "结束并保存";
+        }
         new MaterialAlertDialogBuilder(requireContext())
                 .setTitle("结束本次录音？")
-                .setMessage(auto
-                        ? "结束后会自动上传到服务器，并生成结构化纪要。"
-                        : "结束后会保存在本机，你可以稍后手动上传。")
+                .setMessage(message)
                 .setNegativeButton("继续录音", null)
-                .setPositiveButton(auto ? "结束并上传" : "结束并保存",
+                .setPositiveButton(positive,
                         (dialog, which) -> sendServiceAction(RecordingService.ACTION_STOP))
                 .show();
     }

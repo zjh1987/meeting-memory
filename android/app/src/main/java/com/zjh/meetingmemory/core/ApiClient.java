@@ -111,10 +111,25 @@ public final class ApiClient {
         return request.newBuilder().url(next).build();
     }
 
+    private static final java.util.Set<Integer> FAILOVER_CODES =
+            new java.util.HashSet<>(java.util.Arrays.asList(401, 502, 503, 504));
+
     private Response executeWithFailover(Request request) throws IOException {
+        Response response = null;
         try {
-            return client.newCall(request).execute();
+            response = client.newCall(request).execute();
+            if (FAILOVER_CODES.contains(response.code())) {
+                Request retried = retarget(request);
+                if (retried != null) {
+                    response.close();
+                    return client.newCall(retried).execute();
+                }
+            }
+            return response;
         } catch (IOException first) {
+            if (response != null) {
+                response.close();
+            }
             Request retried = retarget(request);
             if (retried == null) {
                 throw first;
@@ -189,6 +204,14 @@ public final class ApiClient {
 
             @Override
             public void onResponse(@NonNull Call call, @NonNull Response response) {
+                if (allowFailover && FAILOVER_CODES.contains(response.code())) {
+                    Request retried = retarget(request);
+                    if (retried != null) {
+                        response.close();
+                        enqueue(retried, callback, false);
+                        return;
+                    }
+                }
                 try (Response resp = response) {
                     String body = resp.body() == null ? "" : resp.body().string();
                     callback.onResponse(resp.code(), body);
@@ -300,11 +323,22 @@ public final class ApiClient {
                 .add("username", username)
                 .add("password", password)
                 .build();
-        String lastError = "";
+        boolean authFailed = false;
+        boolean rateLimited = false;
+        java.util.List<String> failures = new java.util.ArrayList<>();
+        boolean hasFallback = candidates.size() > 1;
         for (String base : candidates) {
+            String label;
+            if (!hasFallback) {
+                label = "服务器地址";
+            } else if (base.equals(primary)) {
+                label = "内网地址";
+            } else {
+                label = "外网地址";
+            }
             HttpUrl loginUrl = HttpUrl.parse(base + "/login");
             if (loginUrl == null) {
-                lastError = "地址格式不正确";
+                failures.add(label + "：地址格式不正确");
                 continue;
             }
             Request request = new Request.Builder().url(loginUrl).post(form).build();
@@ -312,24 +346,28 @@ public final class ApiClient {
                 result.code = response.code();
                 String body = response.body() == null ? "" : response.body().string();
                 if (response.code() == 401) {
-                    result.message = "账号或密码不正确";
-                    return result;
+                    // 内网地址也可能被其他设备占用而返回 401，继续尝试另一条线路。
+                    authFailed = true;
+                    failures.add(label + "：账号或密码不正确");
+                    continue;
                 }
                 if (response.code() == 429) {
-                    result.message = "登录尝试过于频繁，请稍后再试";
-                    return result;
+                    rateLimited = true;
+                    failures.add(label + "：登录尝试过于频繁");
+                    continue;
                 }
                 if (!response.isSuccessful()) {
-                    lastError = errorMessage(body, "登录失败（HTTP " + response.code() + "）");
+                    failures.add(label + "：" + errorMessage(body,
+                            "登录失败（HTTP " + response.code() + "）"));
                     continue;
                 }
                 if (prefs.cookie().isEmpty()) {
-                    lastError = "登录失败：服务器没有返回会话";
+                    failures.add(label + "：服务器没有返回会话");
                     continue;
                 }
                 HttpUrl probeUrl = HttpUrl.parse(base + "/api/projects");
                 if (probeUrl == null) {
-                    lastError = "地址格式不正确";
+                    failures.add(label + "：地址格式不正确");
                     continue;
                 }
                 Request probe = new Request.Builder()
@@ -340,12 +378,12 @@ public final class ApiClient {
                 try (Response check = loginClient.newCall(probe).execute()) {
                     if (check.code() == 401) {
                         prefs.clearCookie();
-                        lastError = "登录后校验失败，请重试";
+                        failures.add(label + "：登录后校验失败");
                         continue;
                     }
                     if (!check.isSuccessful()) {
                         prefs.clearCookie();
-                        lastError = "服务器返回 " + check.code();
+                        failures.add(label + "：服务器返回 " + check.code());
                         continue;
                     }
                 }
@@ -358,10 +396,21 @@ public final class ApiClient {
                 result.baseUrl = base;
                 return result;
             } catch (Exception e) {
-                lastError = friendlyError(e);
+                failures.add(label + "：" + friendlyError(e));
             }
         }
-        result.message = lastError.isEmpty() ? "无法连接服务器" : lastError;
+        if (authFailed) {
+            result.message = "账号或密码不正确";
+            result.code = 401;
+            return result;
+        }
+        if (rateLimited) {
+            result.message = "登录尝试过于频繁，请稍后再试";
+            return result;
+        }
+        result.message = failures.isEmpty()
+                ? "无法连接服务器"
+                : android.text.TextUtils.join("\n", failures);
         return result;
     }
 

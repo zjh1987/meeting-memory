@@ -21,15 +21,15 @@ public class MeetingMemoryApp extends Application {
         super.onCreate();
         instance = this;
         io = Executors.newFixedThreadPool(2);
-        // 每次冷启动优先尝试内网地址；失败后由 ApiClient 自动切换到外网。
+        // 保留上次成功登录的线路（内网/外网），避免外网使用时每次启动都先等内网超时。
         AppPrefs prefs = new AppPrefs(this);
-        if (!prefs.baseUrl().isEmpty()) {
-            prefs.setActiveBaseUrl(prefs.baseUrl());
-        }
         Notifications.ensureChannels(this);
         io.execute(() -> RecordingFiles.recoverOrphans(this));
         io.execute(() -> RecordingFiles.cleanupOld(this));
         io.execute(() -> UploadWorker.recoverInterrupted(this));
+        if (prefs.isConfigured()) {
+            io.execute(() -> UploadWorker.resumeAuthPending(this));
+        }
         io.execute(() -> StatusPollWorker.recoverPending(this));
     }
 

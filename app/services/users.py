@@ -9,7 +9,7 @@ from datetime import datetime
 from app.config import Config
 
 ROLES = {"admin", "member"}
-USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{2,32}$")
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.\-\u4e00-\u9fff]{2,32}$")
 ITERATIONS = 200_000
 
 
@@ -82,7 +82,7 @@ def list_users(conn) -> list[dict]:
 def _clean_username(value: str) -> str:
     username = value.strip()
     if not USERNAME_PATTERN.fullmatch(username):
-        raise ValueError("账号需为 2-32 位字母、数字、点、下划线或减号")
+        raise ValueError("账号需为 2-32 位字母、数字、中文、点、下划线或减号")
     return username
 
 

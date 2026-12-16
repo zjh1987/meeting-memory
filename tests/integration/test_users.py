@@ -50,6 +50,23 @@ def test_batch_import_users(cfg):
     assert {"batch1", "batch2"} <= {u["username"] for u in users}
 
 
+def test_batch_import_chinese_username(cfg):
+    admin = _client(cfg)
+    resp = admin.post("/api/admin/users/batch", json={"items": [
+        {"username": "张三", "display_name": "张三",
+         "password": "zhang-pass", "role": "member"},
+    ]})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["created"] == 1
+    assert data["items"][0]["username"] == "张三"
+    users = admin.get("/api/admin/users").json()["items"]
+    assert "张三" in {u["username"] for u in users}
+
+    member = _client(cfg, "张三", "zhang-pass")
+    assert member.get("/api/me").json()["username"] == "张三"
+
+
 def test_member_cannot_retry_or_manage_meeting(cfg):
     admin = _client(cfg)
     admin.post("/api/admin/users", json={

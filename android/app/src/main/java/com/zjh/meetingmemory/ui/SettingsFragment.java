@@ -136,7 +136,7 @@ public class SettingsFragment extends Fragment {
         binding.tvAccount.setText("账号：" + (prefs.username().isEmpty()
                 ? "未登录" : prefs.username()));
         if (!prefs.isConfigured()) {
-            binding.tvAccountStatus.setText("未登录，请重新登录服务器");
+            binding.tvAccountStatus.setText("未登录 · 可直接录音并保存在本机，登录后自动上传");
             binding.tvAccountStatus.setTextColor(
                     ContextCompat.getColor(requireContext(), R.color.red));
             return;
@@ -195,22 +195,24 @@ public class SettingsFragment extends Fragment {
         showTest("正在测试…", null, "");
         boolean trust = prefs.allowSelfSigned();
         executor.execute(() -> {
-            ApiClient.TestResult result = ApiClient.testConnection(
+            ApiClient.TestResult internal = ApiClient.testConnection(
                     requireContext().getApplicationContext(), base, trust);
-            String prefix = "";
-            if (!result.ok && !fallback.isEmpty()) {
-                result = ApiClient.testConnection(
-                        requireContext().getApplicationContext(), fallback, trust);
-                prefix = "内网不可用，已测试外网。\n";
-            }
-            final String head = prefix;
-            final ApiClient.TestResult checked = result;
+            ApiClient.TestResult external = fallback.isEmpty() ? null
+                    : ApiClient.testConnection(
+                    requireContext().getApplicationContext(), fallback, trust);
             if (binding == null || getActivity() == null) {
                 return;
             }
             getActivity().runOnUiThread(() -> {
                 binding.btnTest.setEnabled(true);
-                showTest(head + checked.message, checked.ok, checked.fingerprint);
+                if (external == null) {
+                    showTest(internal.message, internal.ok, internal.fingerprint);
+                    return;
+                }
+                String text = "内网：" + internal.message
+                        + "\n外网：" + external.message;
+                showTest(text, internal.ok || external.ok,
+                        external.ok ? external.fingerprint : internal.fingerprint);
             });
         });
     }

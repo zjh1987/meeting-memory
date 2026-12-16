@@ -10,8 +10,15 @@ APP_NAME = "MeetingMemoryRecorder"
 
 def app_home() -> Path:
     override = os.environ.get("MEETING_MEMORY_HOME")
-    base = Path(override) if override else Path(os.environ.get("APPDATA", Path.home()))
-    home = base / APP_NAME if not override else base
+    if override:
+        home = Path(override)
+    elif os.name == "nt":
+        home = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
+    else:
+        # Linux/Ubuntu 按 XDG 规范保存到 ~/.local/share。
+        base = Path(os.environ.get("XDG_DATA_HOME",
+                                   Path.home() / ".local" / "share"))
+        home = base / APP_NAME
     home.mkdir(parents=True, exist_ok=True)
     return home
 
