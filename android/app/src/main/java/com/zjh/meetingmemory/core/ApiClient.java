@@ -302,10 +302,22 @@ public final class ApiClient {
 
     public static LoginResult login(Context context, String baseUrl, String fallbackUrl,
                                     String username, String password, boolean trustAll) {
+        return login(context, baseUrl, fallbackUrl, username, password, trustAll, false);
+    }
+
+    /**
+     * @param preferFallback 移动数据网络下先用外网地址，避免内网地址空等超时。
+     */
+    public static LoginResult login(Context context, String baseUrl, String fallbackUrl,
+                                    String username, String password, boolean trustAll,
+                                    boolean preferFallback) {
         LoginResult result = new LoginResult();
         String primary = AppPrefs.normalizeBase(baseUrl);
         String fallback = AppPrefs.normalizeBase(fallbackUrl);
         java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
+        if (preferFallback && !fallback.isEmpty()) {
+            candidates.add(fallback);
+        }
         if (!primary.isEmpty()) {
             candidates.add(primary);
         }
@@ -318,7 +330,13 @@ public final class ApiClient {
         }
         AppPrefs prefs = new AppPrefs(context);
         prefs.clearCookie();
-        OkHttpClient loginClient = buildClient(context.getApplicationContext(), trustAll);
+        // 关闭自动跳转：反向代理把 HTTP 302 到 HTTPS 时，自动跳转会退化成 GET，
+        // 账号密码随之丢失，必须自己重新 POST。
+        OkHttpClient loginClient = buildClient(context.getApplicationContext(), trustAll)
+                .newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build();
         RequestBody form = new FormBody.Builder()
                 .add("username", username)
                 .add("password", password)
@@ -336,13 +354,13 @@ public final class ApiClient {
             } else {
                 label = "外网地址";
             }
+            label = label + " " + base;
             HttpUrl loginUrl = HttpUrl.parse(base + "/login");
             if (loginUrl == null) {
                 failures.add(label + "：地址格式不正确");
                 continue;
             }
-            Request request = new Request.Builder().url(loginUrl).post(form).build();
-            try (Response response = loginClient.newCall(request).execute()) {
+            try (Response response = postLogin(loginClient, loginUrl, form)) {
                 result.code = response.code();
                 String body = response.body() == null ? "" : response.body().string();
                 if (response.code() == 401) {
@@ -362,10 +380,11 @@ public final class ApiClient {
                     continue;
                 }
                 if (prefs.cookie().isEmpty()) {
-                    failures.add(label + "：服务器没有返回会话");
+                    failures.add(label + "：服务器没有返回登录会话");
                     continue;
                 }
-                HttpUrl probeUrl = HttpUrl.parse(base + "/api/projects");
+                String effective = baseOf(response.request().url());
+                HttpUrl probeUrl = HttpUrl.parse(effective + "/api/projects");
                 if (probeUrl == null) {
                     failures.add(label + "：地址格式不正确");
                     continue;
@@ -389,11 +408,11 @@ public final class ApiClient {
                 }
                 prefs.setBaseUrl(primary.isEmpty() ? base : primary);
                 prefs.setFallbackBaseUrl(fallback);
-                prefs.setActiveBaseUrl(base);
+                prefs.setActiveBaseUrl(effective);
                 prefs.setUsername(username);
                 prefs.setAllowSelfSigned(trustAll);
                 result.ok = true;
-                result.baseUrl = base;
+                result.baseUrl = effective;
                 return result;
             } catch (Exception e) {
                 failures.add(label + "：" + friendlyError(e));
@@ -412,6 +431,40 @@ public final class ApiClient {
                 ? "无法连接服务器"
                 : android.text.TextUtils.join("\n", failures);
         return result;
+    }
+
+    /** 手动跟随登录跳转，始终保留 POST 表单内容。 */
+    private static Response postLogin(OkHttpClient client, HttpUrl url,
+                                      RequestBody form) throws IOException {
+        Response response = client.newCall(
+                new Request.Builder().url(url).post(form).build()).execute();
+        for (int hop = 0; hop < 3; hop++) {
+            int code = response.code();
+            if (code != 301 && code != 302 && code != 303
+                    && code != 307 && code != 308) {
+                return response;
+            }
+            String location = response.header("Location");
+            if (location == null || location.isEmpty()) {
+                return response;
+            }
+            HttpUrl next = response.request().url().resolve(location);
+            response.close();
+            if (next == null) {
+                throw new IOException("登录跳转地址无效");
+            }
+            response = client.newCall(
+                    new Request.Builder().url(next).post(form).build()).execute();
+        }
+        return response;
+    }
+
+    /** 取 http(s)://host[:port]，用于后续接口请求。 */
+    private static String baseOf(HttpUrl url) {
+        boolean defaultPort = (url.isHttps() && url.port() == 443)
+                || (!url.isHttps() && url.port() == 80);
+        return url.scheme() + "://" + url.host()
+                + (defaultPort ? "" : ":" + url.port());
     }
 
     public static String errorMessage(String body, String fallback) {
@@ -434,6 +487,10 @@ public final class ApiClient {
 
     public static String friendlyError(Exception error) {
         String message = error.getMessage() == null ? "" : error.getMessage();
+        if (error instanceof java.net.UnknownHostException
+                || message.contains("Unable to resolve host")) {
+            return "找不到服务器域名，请检查地址拼写或当前网络是否能解析该域名。";
+        }
         if (error instanceof javax.net.ssl.SSLHandshakeException
                 || message.contains("Trust anchor")
                 || message.contains("SSLHandshake")) {

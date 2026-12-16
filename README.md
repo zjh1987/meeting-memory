@@ -50,7 +50,7 @@
 - 会话 Cookie 加密保存；支持内网自签 HTTPS 证书；内网/外网双地址自动切换
 - 通知栏控制录音，纪要生成完成与上传失败都会提醒
 
-安装包位于 `dist/会议记忆-Android-v1.0.7.apk`（二进制不入库），支持 Android 8.0 及以上。首次打开填写服务器地址（如 `http://192.168.110.14:8000`）和账号即可，外网地址可一并填写以便自动切换。
+安装包位于 `dist/会议记忆-Android-v1.0.8.apk`（二进制不入库），支持 Android 8.0 及以上。首次打开填写服务器地址（如 `http://192.168.110.14:8000`）和账号即可，外网地址可一并填写以便自动切换。外网地址填域名时可省略 `https://`（域名默认按 HTTPS 尝试，遇到 HTTP 跳转会保留表单重新提交）；移动数据网络下会优先尝试外网地址。
 
 **应用内升级**：管理员在后台“App 更新”上传新 APK 后，手机启动时会自动检测并提示升级（每 12 小时最多检查一次），也可在“我的 → 检查更新”手动触发。下载完成后覆盖安装，无需卸载；Web 管理界面本身随服务器更新即时生效。首次升级需按系统提示允许本应用安装未知来源应用。
 
@@ -74,7 +74,7 @@ cd android
 [`desktop/`](desktop/) 提供一个轻量桌面录音客户端，Windows 打包为单文件 exe，Ubuntu/Linux 可直接从源码运行或打包安装：登录后一键开始、暂停、结束录音，结束后自动上传并跟踪纪要生成状态。只包含登录与录音界面，支持录音设备合并与“本机/外接”标注、内网/外网双地址自动切换、系统托盘、断网待上传重试和崩溃录音修复；Windows 打包版启动时会自动检查服务器上的新版本。
 
 - 源码与构建说明：[desktop/README.md](desktop/README.md)
-- Windows 构建：`cd desktop && .\build.ps1` → `desktop\dist\MeetingMemoryRecorder-v1.2.3.exe`
+- Windows 构建：`cd desktop && .\build.ps1` → `desktop\dist\MeetingMemoryRecorder-v1.2.4.exe`
 - Linux / Ubuntu：`cd desktop && ./run_linux.sh` 直接运行，或 `./build_linux.sh` 打包安装到 `~/.local/bin`
 - 发布更新：管理员后台“客户端更新”页上传新版 exe，旧版 Windows 客户端下次启动自动提示升级
 

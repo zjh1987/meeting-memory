@@ -23,12 +23,28 @@ public class CookieStore implements CookieJar {
         if (cookies.isEmpty()) {
             return;
         }
-        StringBuilder builder = new StringBuilder();
+        // 按名称合并：Cloudflare 等中间层也会写 Cookie，
+        // 直接覆盖会丢失登录会话 mm_session。
+        java.util.LinkedHashMap<String, String> merged = new java.util.LinkedHashMap<>();
+        String raw = prefs.cookie();
+        if (!raw.isEmpty()) {
+            for (String part : raw.split(";")) {
+                String item = part.trim();
+                int index = item.indexOf('=');
+                if (index > 0) {
+                    merged.put(item.substring(0, index), item.substring(index + 1));
+                }
+            }
+        }
         for (Cookie cookie : cookies) {
+            merged.put(cookie.name(), cookie.value());
+        }
+        StringBuilder builder = new StringBuilder();
+        for (java.util.Map.Entry<String, String> entry : merged.entrySet()) {
             if (builder.length() > 0) {
                 builder.append("; ");
             }
-            builder.append(cookie.name()).append('=').append(cookie.value());
+            builder.append(entry.getKey()).append('=').append(entry.getValue());
         }
         prefs.setCookie(url.host(), builder.toString());
     }

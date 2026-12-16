@@ -22,7 +22,7 @@
 
 ## Windows 使用
 
-1. 运行 `MeetingMemoryRecorder-v1.2.3.exe`。
+1. 运行 `MeetingMemoryRecorder-v1.2.4.exe`。
 2. 填写内网地址（例如 `http://192.168.110.14:8000`）、外网地址（可选）、账号和密码。
 3. 登录后选择项目、纪要模板和录音设备，点击“开始录音”。
 4. 结束后点击“结束并上传”，程序会自动上传并显示处理状态。
@@ -76,9 +76,9 @@ cd desktop
 .\build.ps1
 ```
 
-输出：`desktop\dist\MeetingMemoryRecorder-v1.2.3.exe`。
+输出：`desktop\dist\MeetingMemoryRecorder-v1.2.4.exe`。
 
-Linux / Ubuntu：见上文 `build_linux.sh`，输出 `desktop/dist/MeetingMemoryRecorder-v1.2.3`。
+Linux / Ubuntu：见上文 `build_linux.sh`，输出 `desktop/dist/MeetingMemoryRecorder-v1.2.4`。
 
 首次运行时 Windows SmartScreen 可能提示未知发布者，选择“更多信息 → 仍要运行”即可；正式分发建议使用代码签名证书。
 

@@ -1,8 +1,9 @@
 """会议记忆服务端 API 客户端。"""
 
 import os
+import re
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 import urllib3
@@ -20,7 +21,11 @@ def normalize_base(raw: str) -> str:
     if not value:
         return ""
     if not value.lower().startswith(("http://", "https://")):
-        value = "http://" + value
+        # 公网域名默认 HTTPS（反代常要求），内网 IP / 单机名 / 显式端口默认 HTTP。
+        host = value.split("/", 1)[0]
+        public = ("." in host and ":" not in host
+                  and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", host))
+        value = ("https://" if public else "http://") + value
     return value.rstrip("/")
 
 
@@ -84,10 +89,35 @@ class ApiClient:
 
     def _address_label(self, base: str) -> str:
         if self.fallback and base == self.fallback and base != self.base:
-            return "外网地址"
+            return f"外网地址 {base}"
         if self.fallback and base == self.base:
-            return "内网地址"
-        return "服务器地址"
+            return f"内网地址 {base}"
+        return f"服务器地址 {base}"
+
+    def _post_login(self, base: str, username: str, password: str):
+        """POST /login 并手动跟随跳转，保留表单内容（反向代理常 302 到 HTTPS）。"""
+        target = base
+        response = None
+        for _ in range(3):
+            response = self.session.post(
+                target + "/login",
+                data={"username": username, "password": password},
+                timeout=(6, 20),
+                allow_redirects=False,
+            )
+            if response.status_code not in (301, 302, 303, 307, 308):
+                break
+            location = response.headers.get("Location", "")
+            if not location:
+                break
+            try:
+                parts = urlsplit(urljoin(target + "/", location))
+            except ValueError:
+                break
+            if not parts.scheme or not parts.netloc:
+                break
+            target = f"{parts.scheme}://{parts.netloc}"
+        return response, target
 
     def _remember_cookie(self) -> None:
         value = self.cookie()
@@ -108,12 +138,7 @@ class ApiClient:
         for base in candidates:
             label = self._address_label(base)
             try:
-                response = self.session.post(
-                    base + "/login",
-                    data={"username": username, "password": password},
-                    timeout=(6, 20),
-                    allow_redirects=False,
-                )
+                response, effective = self._post_login(base, username, password)
             except requests.RequestException as exc:
                 failures.append(f"{label}：{friendly_network_error(exc)}")
                 continue
@@ -131,10 +156,10 @@ class ApiClient:
                     f"{label}：{self._error_message(response)}")
                 continue
             if not self.session.cookies.get("mm_session"):
-                failures.append(f"{label}：服务器没有返回会话")
+                failures.append(f"{label}：服务器没有返回登录会话")
                 continue
             try:
-                probe = self.session.get(base + "/api/projects",
+                probe = self.session.get(effective + "/api/projects",
                                          timeout=(6, 20))
             except requests.RequestException as exc:
                 self.session.cookies.clear()
@@ -148,7 +173,7 @@ class ApiClient:
                 self.session.cookies.clear()
                 failures.append(f"{label}：服务器返回 {probe.status_code}")
                 continue
-            self.active = base
+            self.active = effective
             self._remember_cookie()
             return
         if auth_failed:

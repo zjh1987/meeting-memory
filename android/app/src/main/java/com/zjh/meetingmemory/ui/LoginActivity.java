@@ -1,6 +1,10 @@
 package com.zjh.meetingmemory.ui;
 
+import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
@@ -119,7 +123,7 @@ public class LoginActivity extends AppCompatActivity {
         executor.execute(() -> {
             ApiClient.LoginResult result = ApiClient.login(
                     getApplicationContext(), base, fallback,
-                    username, password, trust);
+                    username, password, trust, onCellular());
             runOnUiThread(() -> {
                 setBusy(false, "");
                 if (!result.ok) {
@@ -146,6 +150,24 @@ public class LoginActivity extends AppCompatActivity {
                 }
             });
         });
+    }
+
+    /** 移动数据网络下内网地址必然不可达，直接先试外网地址。 */
+    private boolean onCellular() {
+        try {
+            ConnectivityManager manager = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (manager == null) {
+                return false;
+            }
+            Network network = manager.getActiveNetwork();
+            NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+            return caps != null
+                    && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void setBusy(boolean value, String hint) {

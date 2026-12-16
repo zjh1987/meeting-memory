@@ -104,13 +104,27 @@ public class AppPrefs {
         if (value.isEmpty()) {
             return "";
         }
-        if (!value.startsWith("http://") && !value.startsWith("https://")) {
-            value = "http://" + value;
+        if (!value.toLowerCase().startsWith("http://")
+                && !value.toLowerCase().startsWith("https://")) {
+            // 公网域名默认走 HTTPS（Cloudflare 等反代常要求），
+            // 内网 IP / 单机名 / 显式端口默认走 HTTP。
+            value = (needsHttps(value) ? "https://" : "http://") + value;
         }
         while (value.endsWith("/")) {
             value = value.substring(0, value.length() - 1);
         }
         return value;
+    }
+
+    private static boolean needsHttps(String value) {
+        String host = value.split("/", 2)[0];
+        if (host.contains(":")) {
+            return false;
+        }
+        if (!host.contains(".")) {
+            return false;
+        }
+        return !host.matches("^\\d{1,3}(\\.\\d{1,3}){3}$");
     }
 
     public String host() {
