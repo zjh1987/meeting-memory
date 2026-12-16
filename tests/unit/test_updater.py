@@ -45,19 +45,26 @@ def test_version_compare():
     assert not updater.is_newer("1.1.9", "1.2.0")
 
 
+def _next_version(text):
+    parts = [int(part) for part in text.split(".")[:3]]
+    parts[-1] += 1
+    return ".".join(str(part) for part in parts)
+
+
 def test_check_for_update(monkeypatch):
     captured = {}
+    newer = _next_version(updater.current_version())
 
     def fake_get(url, **kwargs):
         captured["url"] = url
         return FakeResponse(payload={
-            "available": True, "version_name": "1.2.4", "notes": "修复问题",
+            "available": True, "version_name": newer, "notes": "修复问题",
             "size": 12, "sha256": "abc", "url": "/downloads/new.exe"})
 
     monkeypatch.setattr(updater.requests, "get", fake_get)
     info = updater.check_for_update("http://example.com/", False)
     assert info is not None
-    assert info.version == "1.2.4"
+    assert info.version == newer
     assert info.url == "/downloads/new.exe"
     assert captured["url"] == "http://example.com/api/app/windows/latest"
 
