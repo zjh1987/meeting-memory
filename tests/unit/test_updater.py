@@ -94,6 +94,34 @@ def test_download_update_verifies_sha256(monkeypatch, tmp_path):
     assert not path.with_name(path.name + ".part").exists()
 
 
+def test_download_to_chosen_path(monkeypatch, tmp_path):
+    """另存为：下载到用户选择的路径并校验。"""
+    payload = b"new-exe"
+    info = updater.UpdateInfo(
+        version="1.2.8", notes="", size=len(payload),
+        sha256=hashlib.sha256(payload).hexdigest(),
+        url="/downloads/MeetingMemoryRecorder-v1.2.8.exe")
+    monkeypatch.setattr(
+        updater.requests, "get",
+        lambda url, **kwargs: FakeResponse(chunks=[payload]))
+    target = tmp_path / "我的下载" / "MeetingMemoryRecorder-v1.2.8.exe"
+    target.parent.mkdir()
+
+    saved = updater.download_to("http://example.com", info, target)
+
+    assert saved == target
+    assert target.read_bytes() == payload
+    assert not target.with_name(target.name + ".part").exists()
+
+
+def test_download_to_rejects_bad_name(tmp_path):
+    info = updater.UpdateInfo(
+        version="1.2.8", notes="", size=1, sha256="",
+        url="/downloads/MeetingMemoryRecorder-v1.2.8.exe")
+    with pytest.raises(ValueError):
+        updater.download_to("http://example.com", info, tmp_path / "x.zip")
+
+
 def test_download_update_rejects_bad_sha(monkeypatch, tmp_path):
     payload = b"damaged"
     info = updater.UpdateInfo(

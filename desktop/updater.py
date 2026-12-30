@@ -18,7 +18,7 @@ import urllib3
 
 from api import friendly_network_error, normalize_base
 
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 CREATE_NO_WINDOW = 0x08000000
 
@@ -89,13 +89,25 @@ def check_for_update(base_url: str,
 def download_update(base_url: str, info: UpdateInfo,
                     progress: Callable[[int], None] | None = None,
                     trust_self_signed: bool = False) -> Path:
+    target = (Path(tempfile.gettempdir())
+              / f"MeetingMemoryRecorder-v{info.version}.exe")
+    return download_to(base_url, info, target, progress, trust_self_signed)
+
+
+def download_to(base_url: str, info: UpdateInfo, target: Path,
+                progress: Callable[[int], None] | None = None,
+                trust_self_signed: bool = False) -> Path:
+    """下载更新包到指定位置（另存为），并校验 SHA-256。"""
     base = normalize_base(base_url)
     if not base or not info.url.startswith("/downloads/"):
         raise ValueError("更新地址不正确")
+    target = Path(target)
+    if target.suffix.lower() != ".exe":
+        raise ValueError("保存文件名需以 .exe 结尾")
+    if not target.parent.is_dir():
+        raise ValueError("保存目录不存在")
     if trust_self_signed:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-    target = (Path(tempfile.gettempdir())
-              / f"MeetingMemoryRecorder-v{info.version}.exe")
     part = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
     try:

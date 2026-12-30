@@ -12,7 +12,7 @@
 - 支持同时填写内网地址与外网地址：登录时依次尝试，任一线路可用即可登录；
   失败时分别提示内网/外网的具体原因，自动登录会沿用上次成功的线路
 - 上传进度、服务器转写/纪要生成状态提示；内容过短的录音会提示“内容过短已忽略”
-- 启动时自动检查新版本，确认后下载校验并自动重启替换，无需手动覆盖安装（仅 Windows 打包版）
+- 启动时自动检查新版本：可“另存为”到指定位置后手动替换（最稳妥），也可一键自动替换并重启（仅 Windows 打包版）
 - 上传失败自动保留本地文件，支持一键重试和 30 秒自动重试
 - 最小化后显示半透明圆形悬浮窗，可直接暂停或结束录音；双击时长恢复主窗口
 - 关闭窗口或最小化到系统托盘，录音不中断
@@ -22,7 +22,7 @@
 
 ## Windows 使用
 
-1. 运行 `MeetingMemoryRecorder-v1.2.7.exe`。
+1. 运行 `MeetingMemoryRecorder-v1.2.8.exe`。
 2. 填写内网地址（例如 `http://192.168.110.14:8000`）、外网地址（可选）、账号和密码。
 3. 登录后选择项目、纪要模板和录音设备，点击“开始录音”。
 4. 结束后点击“结束并上传”，程序会自动上传并显示处理状态。
@@ -76,9 +76,9 @@ cd desktop
 .\build.ps1
 ```
 
-输出：`desktop\dist\MeetingMemoryRecorder-v1.2.7.exe`。
+输出：`desktop\dist\MeetingMemoryRecorder-v1.2.8.exe`。
 
-Linux / Ubuntu：见上文 `build_linux.sh`，输出 `desktop/dist/MeetingMemoryRecorder-v1.2.7`。
+Linux / Ubuntu：见上文 `build_linux.sh`，输出 `desktop/dist/MeetingMemoryRecorder-v1.2.8`。
 
 首次运行时 Windows SmartScreen 可能提示未知发布者，选择“更多信息 → 仍要运行”即可；正式分发建议使用代码签名证书。
 

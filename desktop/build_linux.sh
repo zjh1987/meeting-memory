@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.2.7"
+VERSION="1.2.8"
 TARGET="MeetingMemoryRecorder-v${VERSION}"
 
 if ! python3 -c "import tkinter" >/dev/null 2>&1; then

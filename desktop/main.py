@@ -5,6 +5,7 @@ import logging
 import os
 import queue
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -14,7 +15,7 @@ import uuid
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from urllib.parse import urlsplit
 
 import customtkinter as ctk
@@ -204,6 +205,72 @@ class MiniRecorder:
             self.canvas.itemconfigure(self.pause_icon, text="▶" if paused else "Ⅱ")
             self.canvas.itemconfigure(
                 self.ring, outline=ORANGE if paused else BLUE)
+        except tk.TclError:
+            pass
+
+
+class UpdateDialog:
+    """发现新版本时的选择：另存为（默认，最稳妥）或自动替换。"""
+
+    def __init__(self, app: "RecorderApp", info):
+        self.choice = "cancel"
+        self.window = ctk.CTkToplevel(app.root)
+        self.window.title("发现新版本")
+        self.window.configure(fg_color=BG)
+        self.window.geometry("470x380")
+        self.window.minsize(420, 340)
+        self.window.transient(app.root)
+
+        card = ctk.CTkFrame(self.window, fg_color=CARD, corner_radius=16)
+        card.pack(fill="both", expand=True, padx=16, pady=16)
+
+        ctk.CTkLabel(card, text=f"发现新版本 v{info.version}",
+                     text_color=TEXT, font=app.font_section,
+                     anchor="w").pack(fill="x", padx=20, pady=(16, 2))
+        ctk.CTkLabel(card,
+                     text=f"当前版本 v{updater.current_version()}",
+                     text_color=MUTED, font=app.font_small,
+                     anchor="w").pack(fill="x", padx=20)
+
+        notes = (info.notes or "").strip()
+        box = ctk.CTkTextbox(card, height=110, corner_radius=10,
+                             fg_color=INPUT_BG, text_color=TEXT,
+                             font=app.font_small, wrap="word")
+        box.pack(fill="both", expand=True, padx=20, pady=(10, 8))
+        box.insert("1.0", notes or "本次更新无额外说明。")
+        box.configure(state="disabled")
+
+        ctk.CTkButton(
+            card, text="另存为…（推荐）", height=38, corner_radius=12,
+            fg_color=BLUE, hover_color=BLUE_HOVER, font=app.font_button,
+            command=lambda: self._done("save"),
+        ).pack(fill="x", padx=20, pady=(0, 6))
+        ctk.CTkButton(
+            card, text="自动更新并重启", height=34, corner_radius=12,
+            fg_color="#E9E9EE", hover_color="#DEDEE3", text_color=TEXT,
+            font=app.font_small,
+            command=lambda: self._done("auto"),
+        ).pack(fill="x", padx=20, pady=(0, 6))
+        ctk.CTkButton(
+            card, text="取消", height=30, corner_radius=10,
+            fg_color="transparent", hover_color=SEPARATOR,
+            text_color=MUTED, font=app.font_small,
+            command=lambda: self._done("cancel"),
+        ).pack(fill="x", padx=20, pady=(0, 14))
+
+        self.window.protocol("WM_DELETE_WINDOW", lambda: self._done("cancel"))
+        try:
+            self.window.grab_set()
+            self.window.focus_force()
+            app.root.wait_window(self.window)
+        except tk.TclError:
+            pass
+
+    def _done(self, choice: str) -> None:
+        self.choice = choice
+        try:
+            self.window.grab_release()
+            self.window.destroy()
         except tk.TclError:
             pass
 
@@ -670,12 +737,11 @@ class RecorderApp:
                 messagebox.showwarning(APP_TITLE, "正在上传录音，请稍后再更新",
                                        parent=self.root)
             return
-        text = (f"发现新版本 v{info.version}\n"
-                f"当前版本：v{updater.current_version()}")
-        if info.notes.strip():
-            text += "\n\n更新说明：\n" + info.notes.strip()[:800]
-        text += "\n\n是否立即下载并更新？"
-        if not messagebox.askyesno(APP_TITLE, text, parent=self.root):
+        dialog = UpdateDialog(self, info)
+        if dialog.choice == "save":
+            self._download_to_chosen_path(info)
+            return
+        if dialog.choice != "auto":
             return
         self.update_downloading = True
         self._set_status(f"正在下载更新 v{info.version}…")
@@ -684,6 +750,97 @@ class RecorderApp:
         threading.Thread(target=self._download_update_worker,
                          args=(server, self.trust_var.get(), info),
                          daemon=True).start()
+
+    # ---------- 另存为下载（最稳妥的更新方式） ----------
+
+    def _download_to_chosen_path(self, info) -> None:
+        downloads = Path.home() / "Downloads"
+        start_dir = downloads if downloads.is_dir() else Path.home()
+        chosen = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="保存新版本",
+            initialdir=str(start_dir),
+            initialfile=f"MeetingMemoryRecorder-v{info.version}.exe",
+            defaultextension=".exe",
+            filetypes=[("Windows 程序", "*.exe"), ("所有文件", "*.*")],
+        )
+        if not chosen:
+            return
+        target = Path(chosen)
+        self.update_downloading = True
+        self.upload_bar.set(0)
+        self._set_status(f"正在下载 v{info.version} 到 {target.name}…")
+        server = self._update_server()
+        threading.Thread(target=self._download_to_path_worker,
+                         args=(server, self.trust_var.get(), info, target),
+                         daemon=True).start()
+
+    def _download_to_path_worker(self, server: str, trust: bool, info,
+                                 target: Path) -> None:
+        try:
+            saved = updater.download_to(
+                server, info, target,
+                lambda percent: self.post(self._on_update_progress, percent),
+                trust)
+        except Exception as exc:
+            logging.exception("download to path failed")
+            self.post(self._on_save_failed, str(exc))
+            return
+        self.post(self._on_saved, saved, info)
+
+    def _on_save_failed(self, message: str) -> None:
+        self.update_downloading = False
+        self.upload_bar.set(0)
+        self._set_status("下载新版本失败：" + message, "error")
+        messagebox.showerror(APP_TITLE, "下载新版本失败：" + message,
+                             parent=self.root)
+
+    def _on_saved(self, path: Path, info) -> None:
+        self.update_downloading = False
+        self.upload_bar.set(0)
+        if self.closing:
+            return
+        current = Path(sys.executable).resolve()
+        self._set_status(f"新版本 v{info.version} 已保存：{path}", "ok")
+        message = (f"新版本 v{info.version} 已保存并校验完成：\n{path}\n\n"
+                   f"替换方法：先关闭本程序，然后把该文件复制到\n"
+                   f"{current.parent}\n"
+                   f"并改名为 {current.name}（覆盖原文件），再重新打开。")
+        if messagebox.askyesno(APP_TITLE, message + "\n\n现在打开保存位置？",
+                               parent=self.root):
+            self._open_folder(path)
+
+    def _open_folder(self, path: Path) -> None:
+        try:
+            if IS_WINDOWS:
+                subprocess.Popen(["explorer", "/select,", str(path)])
+            else:
+                subprocess.Popen(["xdg-open", str(path.parent)])
+        except Exception:
+            logging.exception("open folder failed")
+
+    def _save_existing(self, source: Path, info) -> None:
+        """把已下载到临时目录的新版本另存到用户选择的位置。"""
+        downloads = Path.home() / "Downloads"
+        start_dir = downloads if downloads.is_dir() else Path.home()
+        chosen = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="保存新版本",
+            initialdir=str(start_dir),
+            initialfile=f"MeetingMemoryRecorder-v{info.version}.exe",
+            defaultextension=".exe",
+            filetypes=[("Windows 程序", "*.exe"), ("所有文件", "*.*")],
+        )
+        if not chosen:
+            return
+        target = Path(chosen)
+        try:
+            shutil.copyfile(source, target)
+        except OSError as exc:
+            messagebox.showerror(APP_TITLE, "保存失败：" + str(exc),
+                                 parent=self.root)
+            return
+        self._on_saved(target, info)
 
     def _download_update_worker(self, server: str, trust: bool, info) -> None:
         try:
@@ -731,11 +888,12 @@ class RecorderApp:
         except Exception as exc:
             logging.exception("apply update failed")
             self._set_status("更新安装失败：" + str(exc), "error")
-            messagebox.showerror(
-                APP_TITLE,
-                "更新安装失败：" + str(exc) + "\n\n可手动下载新版本替换，"
-                "或查看 logs/update.log 了解详情。",
-                parent=self.root)
+            if messagebox.askyesno(
+                    APP_TITLE,
+                    "自动替换失败：" + str(exc)
+                    + "\n\n是否把已下载的新版本另存到指定位置，手动替换？",
+                    parent=self.root):
+                self._save_existing(Path(path), info)
             return
         self._shutdown_app()
 
