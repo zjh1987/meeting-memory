@@ -18,7 +18,7 @@ import urllib3
 
 from api import friendly_network_error, normalize_base
 
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.3.0"
 VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 CREATE_NO_WINDOW = 0x08000000
 
