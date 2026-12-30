@@ -16,7 +16,7 @@ import urllib3
 
 from api import friendly_network_error, normalize_base
 
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.5"
 VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 CREATE_NO_WINDOW = 0x08000000
 
@@ -139,8 +139,10 @@ def apply_update(new_exe: Path) -> None:
     log = Path(tempfile.gettempdir()) / "meeting-memory-update.log"
     script = (Path(tempfile.gettempdir())
               / f"meeting-memory-update-{os.getpid()}.ps1")
+    # 必须带 UTF-8 BOM：Windows PowerShell 5 会把无 BOM 的脚本按 GBK 解析，
+    # 安装目录含中文时路径会乱码，替换静默失败、重启回旧版本。
     script.write_text(_script(current, new_exe, log, os.getpid()),
-                      encoding="utf-8")
+                      encoding="utf-8-sig")
     subprocess.Popen(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
          "-WindowStyle", "Hidden", "-File", str(script)],
@@ -160,12 +162,16 @@ $pidToWait = {pid}
 $new = {_ps(new_exe)}
 $old = {_ps(current)}
 $log = {_ps(log)}
-for ($i = 0; $i -lt 120; $i++) {{
+function Write-Log([string]$text) {{
+    "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $text" |
+        Out-File -FilePath $log -Append -Encoding utf8
+}}
+for ($i = 0; $i -lt 240; $i++) {{
     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 500
 }}
 $copied = $false
-for ($i = 0; $i -lt 60; $i++) {{
+for ($i = 0; $i -lt 120; $i++) {{
     try {{
         Copy-Item -LiteralPath $new -Destination $old -Force -ErrorAction Stop
         $copied = $true
@@ -176,11 +182,10 @@ for ($i = 0; $i -lt 60; $i++) {{
 }}
 if ($copied) {{
     Remove-Item -LiteralPath $new -Force
-    Start-Process -FilePath $old
+    Write-Log "update ok: $old"
 }} else {{
-    "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') update failed" |
-        Out-File -FilePath $log -Append -Encoding utf8
-    Start-Process -FilePath $old
+    Write-Log "update failed: cannot replace $old"
 }}
+Start-Process -FilePath $old -WorkingDirectory (Split-Path -Parent $old)
 Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
 """

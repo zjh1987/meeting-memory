@@ -106,3 +106,31 @@ def test_download_update_rejects_bad_sha(monkeypatch, tmp_path):
     with pytest.raises(ValueError):
         updater.download_update("http://example.com", info)
     assert not (tmp_path / "MeetingMemoryRecorder-v1.2.1.exe.part").exists()
+
+
+def test_apply_update_writes_bom_script(monkeypatch, tmp_path):
+    """安装路径含中文时，脚本必须带 BOM，否则 PowerShell 会按 GBK 解析导致替换失败。"""
+    install_dir = tmp_path / "会议记忆录音端"
+    install_dir.mkdir()
+    current = install_dir / "MeetingMemoryRecorder.exe"
+    current.write_bytes(b"old")
+    new_exe = tmp_path / "MeetingMemoryRecorder-v9.9.9.exe"
+    new_exe.write_bytes(b"new")
+    calls = []
+
+    monkeypatch.setattr(updater, "supported", lambda: True)
+    monkeypatch.setattr(updater.sys, "executable", str(current))
+    monkeypatch.setattr(updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(updater.subprocess, "Popen",
+                        lambda args, **kwargs: calls.append(args))
+
+    updater.apply_update(new_exe)
+
+    scripts = list(tmp_path.glob("meeting-memory-update-*.ps1"))
+    assert len(scripts) == 1
+    raw = scripts[0].read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    text = scripts[0].read_text(encoding="utf-8-sig")
+    assert str(current) in text
+    assert str(new_exe) in text
+    assert calls and calls[0][0] == "powershell.exe"
