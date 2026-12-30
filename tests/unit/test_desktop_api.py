@@ -31,6 +31,21 @@ class FakeSession:
         return FakeResponse(200)
 
 
+class FakeHomeRedirectSession:
+    """登录成功后服务端 302 到首页：不能再 POST 首页，否则得到 405。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def post(self, url, data=None, timeout=None, allow_redirects=True):
+        self.calls.append(("POST", url))
+        return FakeResponse(302, "/")
+
+    def get(self, url, timeout=None):
+        self.calls.append(("GET", url))
+        return FakeResponse(200)
+
+
 def test_normalize_base_scheme():
     assert api.normalize_base("meeting.zbdl.eu.cc") == \
         "https://meeting.zbdl.eu.cc"
@@ -56,3 +71,19 @@ def test_login_post_follows_redirect_keeping_form():
     assert session.calls[0]["allow_redirects"] is False
     assert session.calls[1]["data"] == {
         "username": "alice", "password": "secret"}
+
+
+def test_login_follows_home_redirect_with_get():
+    client = api.ApiClient("http://192.168.110.14:8000", False, "")
+    session = FakeHomeRedirectSession()
+    client.session = session
+
+    response, effective = client._post_login(
+        "http://192.168.110.14:8000", "alice", "secret")
+
+    assert response.status_code == 200
+    assert effective == "http://192.168.110.14:8000"
+    assert session.calls == [
+        ("POST", "http://192.168.110.14:8000/login"),
+        ("GET", "http://192.168.110.14:8000/"),
+    ]

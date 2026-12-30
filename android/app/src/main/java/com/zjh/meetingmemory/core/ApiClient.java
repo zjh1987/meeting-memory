@@ -278,13 +278,21 @@ public final class ApiClient {
         long started = System.currentTimeMillis();
         try (Response response = probe.newCall(request).execute()) {
             result.latencyMs = System.currentTimeMillis() - started;
-            result.ok = response.isSuccessful();
-            result.message = result.ok
-                    ? "连接成功 · " + result.latencyMs + " ms"
-                    : "服务器返回 " + response.code();
-            if (!result.ok) {
-                result.message += " · " + errorMessage(response.body() == null
-                        ? "" : response.body().string(), "请检查服务是否启动");
+            String body = response.body() == null ? "" : response.body().string();
+            boolean ours = false;
+            try {
+                ours = new JSONObject(body).optBoolean("ok", false);
+            } catch (Exception ignored) {
+            }
+            result.ok = response.isSuccessful() && ours;
+            if (!response.isSuccessful()) {
+                result.message = "服务器返回 " + response.code() + " · "
+                        + errorMessage(body, "请检查服务是否启动");
+            } else if (!ours) {
+                result.message = "该地址可以访问，但不是会议记忆服务"
+                        + "（可能填成了同一台服务器上的其他应用）";
+            } else {
+                result.message = "连接成功 · " + result.latencyMs + " ms";
             }
             if (response.handshake() != null
                     && !response.handshake().peerCertificates().isEmpty()) {
@@ -369,6 +377,11 @@ public final class ApiClient {
                     failures.add(label + "：账号或密码不正确");
                     continue;
                 }
+                if (response.code() == 404 || response.code() == 405) {
+                    failures.add(label + "：该地址不是会议记忆服务（HTTP "
+                            + response.code() + "），请检查是否填成了其他应用");
+                    continue;
+                }
                 if (response.code() == 429) {
                     rateLimited = true;
                     failures.add(label + "：登录尝试过于频繁");
@@ -433,11 +446,17 @@ public final class ApiClient {
         return result;
     }
 
-    /** 手动跟随登录跳转，始终保留 POST 表单内容。 */
+    /**
+     * 手动跟随登录跳转。
+     * 只有“跳回登录端点”（反向代理 HTTP→HTTPS）才保留表单重新 POST；
+     * 登录成功后的跳转（例如 Location: /）按浏览器语义改用 GET，
+     * 否则会把账号密码 POST 到首页，得到 405 Method Not Allowed。
+     */
     private static Response postLogin(OkHttpClient client, HttpUrl url,
                                       RequestBody form) throws IOException {
         Response response = client.newCall(
                 new Request.Builder().url(url).post(form).build()).execute();
+        boolean repostAllowed = true;
         for (int hop = 0; hop < 3; hop++) {
             int code = response.code();
             if (code != 301 && code != 302 && code != 303
@@ -453,8 +472,14 @@ public final class ApiClient {
             if (next == null) {
                 throw new IOException("登录跳转地址无效");
             }
-            response = client.newCall(
-                    new Request.Builder().url(next).post(form).build()).execute();
+            Request.Builder builder = new Request.Builder().url(next);
+            if (repostAllowed && next.encodedPath().endsWith("/login")) {
+                builder.post(form);
+            } else {
+                builder.get();
+            }
+            repostAllowed = false;
+            response = client.newCall(builder.build()).execute();
         }
         return response;
     }

@@ -16,6 +16,6 @@ python -m PyInstaller `
   --hidden-import pystray._win32 `
   main.py
 
-$target = Join-Path $PSScriptRoot "dist\MeetingMemoryRecorder-v1.2.5.exe"
+$target = Join-Path $PSScriptRoot "dist\MeetingMemoryRecorder-v1.2.6.exe"
 Copy-Item "dist\MeetingMemoryRecorder.exe" $target -Force
 Write-Host "构建完成：$target"

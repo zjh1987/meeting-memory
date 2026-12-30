@@ -95,28 +95,42 @@ class ApiClient:
         return f"服务器地址 {base}"
 
     def _post_login(self, base: str, username: str, password: str):
-        """POST /login 并手动跟随跳转，保留表单内容（反向代理常 302 到 HTTPS）。"""
+        """POST /login 并跟随跳转。
+
+        只有跳回登录端点（反向代理 HTTP→HTTPS）时才保留表单重新提交；
+        登录成功后的跳转（如 Location: /）按浏览器语义用 GET，
+        否则会把账号密码 POST 到首页，得到 405 Method Not Allowed。
+        """
         target = base
-        response = None
+        form = {"username": username, "password": password}
+        response = self.session.post(
+            target + "/login", data=form, timeout=(6, 20),
+            allow_redirects=False,
+        )
+        repost_allowed = True
         for _ in range(3):
-            response = self.session.post(
-                target + "/login",
-                data={"username": username, "password": password},
-                timeout=(6, 20),
-                allow_redirects=False,
-            )
             if response.status_code not in (301, 302, 303, 307, 308):
                 break
             location = response.headers.get("Location", "")
             if not location:
                 break
+            next_url = urljoin(target + "/", location)
             try:
-                parts = urlsplit(urljoin(target + "/", location))
+                parts = urlsplit(next_url)
             except ValueError:
                 break
             if not parts.scheme or not parts.netloc:
                 break
             target = f"{parts.scheme}://{parts.netloc}"
+            if repost_allowed and (parts.path or "/").rstrip("/").endswith("/login"):
+                repost_allowed = False
+                response = self.session.post(
+                    next_url, data=form, timeout=(6, 20),
+                    allow_redirects=False,
+                )
+                continue
+            response = self.session.get(next_url, timeout=(6, 20))
+            break
         return response, target
 
     def _remember_cookie(self) -> None:
@@ -150,6 +164,11 @@ class ApiClient:
             if response.status_code == 429:
                 rate_limited = True
                 failures.append(f"{label}：登录尝试过于频繁")
+                continue
+            if response.status_code in (404, 405):
+                failures.append(
+                    f"{label}：该地址不是会议记忆服务（HTTP "
+                    f"{response.status_code}），请检查是否填成了其他应用")
                 continue
             if response.status_code >= 400:
                 failures.append(
