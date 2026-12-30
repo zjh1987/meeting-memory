@@ -65,7 +65,8 @@ public class UploadWorker extends Worker {
                 if (auth) {
                     store.setState(item.id, LocalRecording.READY, "");
                 }
-                enqueue(context, item.id, true);
+                // 除会话过期外一律用 KEEP，避免把正在进行的上传取消后重来。
+                enqueue(context, item.id, auth);
             }
         }
     }
@@ -97,7 +98,12 @@ public class UploadWorker extends Worker {
             // 任何未预期异常都要把状态从“上传中”恢复，避免列表一直卡在 100%。
             long id = getInputData().getLong(KEY_ID, -1);
             if (id > 0) {
-                LocalStore.get(getApplicationContext()).setState(id,
+                LocalStore store = LocalStore.get(getApplicationContext());
+                if (settled(store, id)) {
+                    // 服务端已经收到（拿到了会议编号），不能再退回“待上传”。
+                    return Result.success();
+                }
+                store.setState(id,
                         LocalRecording.READY,
                         "上传中断，将自动重试："
                                 + (error.getMessage() == null
@@ -113,13 +119,30 @@ public class UploadWorker extends Worker {
         long id = getInputData().getLong(KEY_ID, -1);
         if (id > 0) {
             LocalStore store = LocalStore.get(getApplicationContext());
-            LocalRecording item = store.get(id);
-            if (item != null && LocalRecording.UPLOADING.equals(item.state)) {
-                store.setState(id, LocalRecording.READY,
-                        "上传被中断，稍后自动重试");
+            if (!settled(store, id)) {
+                LocalRecording item = store.get(id);
+                if (item != null && LocalRecording.UPLOADING.equals(item.state)) {
+                    store.setState(id, LocalRecording.READY,
+                            "上传被中断，稍后自动重试");
+                }
             }
         }
         super.onStopped();
+    }
+
+    /** 已有会议编号或已进入后续流程的记录，不能被重试逻辑改回“待上传”。 */
+    private static boolean settled(LocalStore store, long id) {
+        LocalRecording item = store.get(id);
+        if (item == null) {
+            return true;
+        }
+        if (item.hasServerUid()) {
+            return true;
+        }
+        return LocalRecording.UPLOADED.equals(item.state)
+                || LocalRecording.PROCESSING.equals(item.state)
+                || LocalRecording.DONE.equals(item.state)
+                || LocalRecording.SKIPPED.equals(item.state);
     }
 
     private Result doWorkInner() {
@@ -138,6 +161,12 @@ public class UploadWorker extends Worker {
                 || LocalRecording.UPLOADED.equals(item.state)
                 || LocalRecording.PROCESSING.equals(item.state)
                 || LocalRecording.SKIPPED.equals(item.state)) {
+            return Result.success();
+        }
+        if (item.hasServerUid()) {
+            // 服务端已经有这条录音，只是状态写回没落到本地，转入状态跟踪即可。
+            store.setUploaded(id, item.serverUid);
+            StatusPollWorker.enqueue(context, id, item.serverUid);
             return Result.success();
         }
         if (!prefs.isConfigured()) {
@@ -166,7 +195,7 @@ public class UploadWorker extends Worker {
 
         try (Response response = ApiClient.get(context).uploadSync(
                 file, item.title, item.project, item.templateKey,
-                recordedAt(item.startedAt), percent -> {
+                recordedAt(item.startedAt), clientKey(item), percent -> {
                     updateProgress(id, item.title, percent);
                 })) {
             return handleResponse(context, store, item, response);
@@ -174,6 +203,11 @@ public class UploadWorker extends Worker {
             return retryOrGiveUp(store, id, item.title,
                     networkMessage(e));
         }
+    }
+
+    /** 每条录音的稳定标识，服务端据此去重，重复上传不会产生多条会议。 */
+    private String clientKey(LocalRecording item) {
+        return "android-" + item.id + "-" + item.startedAt;
     }
 
     private Result uploadChunked(Context context, LocalStore store,
@@ -227,7 +261,8 @@ public class UploadWorker extends Worker {
         }
         try (Response response = ApiClient.get(context).completeUploadSync(
                 uploadId, total, file.getName(), item.title, item.project,
-                item.templateKey, recordedAt(item.startedAt))) {
+                item.templateKey, recordedAt(item.startedAt),
+                clientKey(item))) {
             return handleResponse(context, store, item, response);
         } catch (IOException e) {
             return retryOrGiveUp(store, item.id, item.title,
@@ -251,9 +286,13 @@ public class UploadWorker extends Worker {
                         "服务器未返回会议编号");
             }
             store.setUploaded(id, uid);
-            Notifications.uploadFinished(context, id, item.title, true,
-                    "", uid);
-            StatusPollWorker.enqueue(context, id, uid);
+            try {
+                Notifications.uploadFinished(context, id, item.title, true,
+                        "", uid);
+                StatusPollWorker.enqueue(context, id, uid);
+            } catch (Exception ignored) {
+                // 通知/轮询失败不能影响“已上传”这个结果。
+            }
             return Result.success();
         }
 
@@ -278,6 +317,10 @@ public class UploadWorker extends Worker {
 
     private Result retryOrGiveUp(LocalStore store, long id, String title,
                                  String message) {
+        if (settled(store, id)) {
+            // 服务端已经收到过这条录音，重试只是把状态改回“待上传”，必须忽略。
+            return Result.success();
+        }
         if (getRunAttemptCount() >= MAX_ATTEMPTS) {
             store.setState(id, LocalRecording.FAILED,
                     "多次上传失败：" + message + "（可手动重试）");

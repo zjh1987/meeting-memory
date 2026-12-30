@@ -34,9 +34,10 @@ def upload(
     project_name: str = Form(""),
     template_key: str = Form(""),
     recorded_at: str = Form(""),
+    client_key: str = Form(""),
 ):
     return _finish_upload(request, file.file, file.filename or "", title,
-                          project_name, template_key, recorded_at)
+                          project_name, template_key, recorded_at, client_key)
 
 
 @router.post("/meetings/chunk")
@@ -86,6 +87,7 @@ def complete_upload(
     project_name: str = Form(""),
     template_key: str = Form(""),
     recorded_at: str = Form(""),
+    client_key: str = Form(""),
 ):
     cfg = request.app.state.cfg
     _check_chunk_args(upload_id, total)
@@ -102,7 +104,8 @@ def complete_upload(
                     shutil.copyfileobj(src, out, 1 << 20)
         with merged.open("rb") as stream:
             return _finish_upload(request, stream, filename, title,
-                                  project_name, template_key, recorded_at)
+                                  project_name, template_key, recorded_at,
+                                  client_key)
     finally:
         merged.unlink(missing_ok=True)
         shutil.rmtree(folder, ignore_errors=True)
@@ -129,8 +132,15 @@ def _cleanup_chunks(root: Path, max_age_sec: int = 86400) -> None:
 
 def _finish_upload(request: Request, stream, filename: str, title: str,
                    project_name: str, template_key: str,
-                   recorded_at: str) -> dict:
+                   recorded_at: str, client_key: str = "") -> dict:
     cfg = request.app.state.cfg
+    # 客户端重试或切换线路时会重发同一段录音，用 client_key 复用已有记录，
+    # 避免后台出现多条重复会议。
+    client_key = (client_key or "").strip()[:120]
+    if client_key:
+        existed = _client_key_uid(cfg, client_key)
+        if existed:
+            return {"uid": existed}
     ext = Path(filename).suffix.lower()
     if ext not in files.AUDIO_SUFFIXES:
         raise ApiError(400, "upload_invalid", "不支持的音频格式")
@@ -191,6 +201,7 @@ def _finish_upload(request: Request, stream, filename: str, title: str,
     except sqlite3.IntegrityError:
         # Harvester 可能已抢先接管该文件并建了同名 uid 的行。
         if meeting_repo.get_by_uid(conn, uid) is not None:
+            _remember_client_key(cfg, client_key, uid)
             return {"uid": uid}
         path.unlink(missing_ok=True)
         meta_path.unlink(missing_ok=True)
@@ -202,4 +213,42 @@ def _finish_upload(request: Request, stream, filename: str, title: str,
         raise
     finally:
         conn.close()
+    _remember_client_key(cfg, client_key, uid)
     return {"uid": uid}
+
+
+def _client_key_uid(cfg, client_key: str) -> str:
+    """client_key 已上传过则返回对应 uid；对应会议已不存在时清理该键。"""
+    conn = db.connect(cfg.db_path)
+    try:
+        row = conn.execute(
+            "SELECT uid FROM upload_key WHERE client_key=?",
+            (client_key,)).fetchone()
+        if row is None:
+            return ""
+        uid = row[0]
+        if meeting_repo.get_by_uid(conn, uid) is not None:
+            return uid
+        conn.execute("DELETE FROM upload_key WHERE client_key=?", (client_key,))
+        conn.commit()
+        return ""
+    except sqlite3.Error:
+        return ""
+    finally:
+        conn.close()
+
+
+def _remember_client_key(cfg, client_key: str, uid: str) -> None:
+    if not client_key:
+        return
+    conn = db.connect(cfg.db_path)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO upload_key(client_key, uid, created_at) "
+            "VALUES(?,?,?)",
+            (client_key, uid, meeting_repo.now_str()))
+        conn.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()

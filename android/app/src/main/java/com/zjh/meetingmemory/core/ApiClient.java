@@ -224,7 +224,8 @@ public final class ApiClient {
 
     public Response uploadSync(File file, String title, String project,
                                String templateKey, String recordedAt,
-                               ProgressListener listener) throws IOException {
+                               String clientKey, ProgressListener listener)
+            throws IOException {
         HttpUrl url = HttpUrl.parse(baseUrl() + "/api/meetings");
         if (url == null) {
             throw new IOException("服务器地址无效");
@@ -239,6 +240,10 @@ public final class ApiClient {
                 .addFormDataPart("template_key", templateKey);
         if (recordedAt != null && !recordedAt.isEmpty()) {
             multipart.addFormDataPart("recorded_at", recordedAt);
+        }
+        // 稳定标识：重传时服务端据此复用已有会议，不再生成重复记录。
+        if (clientKey != null && !clientKey.isEmpty()) {
+            multipart.addFormDataPart("client_key", clientKey);
         }
         Request request = new Request.Builder().url(url).post(multipart.build()).build();
         return executeWithFailover(request);
@@ -297,7 +302,8 @@ public final class ApiClient {
     public Response completeUploadSync(String uploadId, int total,
                                        String filename, String title,
                                        String project, String templateKey,
-                                       String recordedAt) throws IOException {
+                                       String recordedAt, String clientKey)
+            throws IOException {
         HttpUrl url = HttpUrl.parse(baseUrl() + "/api/meetings/complete");
         if (url == null) {
             throw new IOException("服务器地址无效");
@@ -311,6 +317,9 @@ public final class ApiClient {
                 .add("template_key", templateKey);
         if (recordedAt != null && !recordedAt.isEmpty()) {
             form.add("recorded_at", recordedAt);
+        }
+        if (clientKey != null && !clientKey.isEmpty()) {
+            form.add("client_key", clientKey);
         }
         Request request = new Request.Builder().url(url).post(form.build()).build();
         return executeWithFailover(request);

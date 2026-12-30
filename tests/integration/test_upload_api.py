@@ -249,3 +249,72 @@ def test_chunked_upload_validates_id_and_index(cfg):
         assert not list(cfg.inbox_dir.iterdir())
     finally:
         client.__exit__(None, None, None)
+
+
+def test_upload_reuses_uid_for_same_client_key(cfg):
+    """客户端重试或切换线路重传时，不能生成重复会议。"""
+    client = _client(cfg)
+    try:
+        first = client.post(
+            "/api/meetings",
+            files={"file": ("a.wav", b"fake-bytes", "audio/wav")},
+            data={"title": "重试会议", "project_name": "项目A",
+                  "client_key": "android-7-1767100000000"},
+        )
+        assert first.status_code == 200
+        uid = first.json()["uid"]
+
+        second = client.post(
+            "/api/meetings",
+            files={"file": ("a.wav", b"fake-bytes", "audio/wav")},
+            data={"title": "重试会议", "project_name": "项目A",
+                  "client_key": "android-7-1767100000000"},
+        )
+        assert second.status_code == 200
+        assert second.json()["uid"] == uid
+
+        conn = db.connect(cfg.db_path)
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM meeting").fetchone()[0]
+        finally:
+            conn.close()
+        assert count == 1
+        assert len([p for p in cfg.inbox_dir.iterdir()
+                    if p.suffix.lower() == ".wav"]) == 1
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_chunked_upload_reuses_uid_for_same_client_key(cfg):
+    client = _client(cfg)
+    try:
+        uid = ""
+        for attempt in range(2):
+            upload_id = f"3f8fad5b-d9cb-469f-a165-7086772895{attempt:02d}"
+            resp = client.post(
+                "/api/meetings/chunk",
+                files={"file": ("blob", b"chunk-data", "application/octet-stream")},
+                data={"upload_id": upload_id, "index": 0, "total": 1,
+                      "filename": "长会议.wav"},
+            )
+            assert resp.status_code == 200, resp.text
+            done = client.post(
+                "/api/meetings/complete",
+                data={"upload_id": upload_id, "total": 1,
+                      "filename": "长会议.wav", "title": "分片重试",
+                      "project_name": "项目A",
+                      "client_key": "android-9-1767100000001"},
+            )
+            assert done.status_code == 200, done.text
+            if attempt == 0:
+                uid = done.json()["uid"]
+            else:
+                assert done.json()["uid"] == uid
+        conn = db.connect(cfg.db_path)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM meeting").fetchone()[0] == 1
+        finally:
+            conn.close()
+    finally:
+        client.__exit__(None, None, None)
