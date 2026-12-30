@@ -1,6 +1,9 @@
 package com.zjh.meetingmemory.net;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 
 import androidx.annotation.NonNull;
 import androidx.work.BackoffPolicy;
@@ -91,6 +94,38 @@ public class UploadWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        try {
+            return doWorkInner();
+        } catch (Exception error) {
+            // 任何未预期异常都要把状态从“上传中”恢复，避免列表一直卡在 100%。
+            long id = getInputData().getLong(KEY_ID, -1);
+            if (id > 0) {
+                LocalStore.get(getApplicationContext()).setState(id,
+                        LocalRecording.READY,
+                        "上传中断，将自动重试："
+                                + (error.getMessage() == null
+                                ? "未知错误" : error.getMessage()));
+            }
+            return Result.retry();
+        }
+    }
+
+    @Override
+    public void onStopped() {
+        // 切换到移动数据、系统回收进程等会停止任务，此时恢复为待上传。
+        long id = getInputData().getLong(KEY_ID, -1);
+        if (id > 0) {
+            LocalStore store = LocalStore.get(getApplicationContext());
+            LocalRecording item = store.get(id);
+            if (item != null && LocalRecording.UPLOADING.equals(item.state)) {
+                store.setState(id, LocalRecording.READY,
+                        "上传被中断，稍后自动重试");
+            }
+        }
+        super.onStopped();
+    }
+
+    private Result doWorkInner() {
         long id = getInputData().getLong(KEY_ID, -1);
         if (id <= 0) {
             return Result.failure();
@@ -112,6 +147,12 @@ public class UploadWorker extends Worker {
             store.setState(id, LocalRecording.AUTH, "登录已过期，请重新登录");
             Notifications.loginExpired(context);
             return Result.failure();
+        }
+        // 移动数据网络下内网地址不可达，有外网地址时直接切到外网，避免整段重传失败。
+        if (onCellular(context) && !prefs.fallbackBaseUrl().isEmpty()
+                && !prefs.fallbackBaseUrl().equalsIgnoreCase(
+                prefs.activeBaseUrl())) {
+            prefs.setActiveBaseUrl(prefs.fallbackBaseUrl());
         }
         File file = new File(item.filePath);
         if (!file.isFile() || file.length() <= 44) {
@@ -138,7 +179,7 @@ public class UploadWorker extends Worker {
             return handleResponse(context, store, item, response);
         } catch (IOException e) {
             return retryOrGiveUp(store, id, item.title,
-                    ApiClient.friendlyError(e));
+                    networkMessage(e));
         }
     }
 
@@ -181,7 +222,7 @@ public class UploadWorker extends Worker {
                     lastError = ApiClient.errorMessage(body,
                             "分片上传失败（HTTP " + code + "）");
                 } catch (IOException e) {
-                    lastError = ApiClient.friendlyError(e);
+                    lastError = networkMessage(e);
                 }
             }
             if (!done) {
@@ -197,7 +238,7 @@ public class UploadWorker extends Worker {
             return handleResponse(context, store, item, response);
         } catch (IOException e) {
             return retryOrGiveUp(store, item.id, item.title,
-                    ApiClient.friendlyError(e));
+                    networkMessage(e));
         }
     }
 
@@ -251,7 +292,32 @@ public class UploadWorker extends Worker {
                     false, "多次上传失败，可回到 App 手动重试", "");
             return Result.failure();
         }
+        store.setState(id, LocalRecording.READY,
+                "上传未完成，将自动重试：" + message);
         return Result.retry();
+    }
+
+    /** 网络错误带上当前使用的地址，便于判断是内网/外网线路问题。 */
+    private String networkMessage(IOException error) {
+        String base = ApiClient.get(getApplicationContext()).baseUrl();
+        return ApiClient.friendlyError(error) + "（" + base + "）";
+    }
+
+    private boolean onCellular(Context context) {
+        try {
+            ConnectivityManager manager = (ConnectivityManager)
+                    context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (manager == null) {
+                return false;
+            }
+            Network network = manager.getActiveNetwork();
+            NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+            return caps != null
+                    && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void updateProgress(long id, String title, int percent) {
