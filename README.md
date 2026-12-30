@@ -74,7 +74,7 @@ cd android
 [`desktop/`](desktop/) 提供一个轻量桌面录音客户端，Windows 打包为单文件 exe，Ubuntu/Linux 可直接从源码运行或打包安装：登录后一键开始、暂停、结束录音，结束后自动上传并跟踪纪要生成状态。只包含登录与录音界面，支持录音设备合并与“本机/外接”标注、内网/外网双地址自动切换、系统托盘、断网待上传重试和崩溃录音修复；Windows 打包版启动时会自动检查服务器上的新版本。
 
 - 源码与构建说明：[desktop/README.md](desktop/README.md)
-- Windows 构建：`cd desktop && .\build.ps1` → `desktop\dist\MeetingMemoryRecorder-v1.2.6.exe`
+- Windows 构建：`cd desktop && .\build.ps1` → `desktop\dist\MeetingMemoryRecorder-v1.2.7.exe`
 - Linux / Ubuntu：`cd desktop && ./run_linux.sh` 直接运行，或 `./build_linux.sh` 打包安装到 `~/.local/bin`
 - 发布更新：管理员后台“客户端更新”页上传新版 exe，旧版 Windows 客户端下次启动自动提示升级
 

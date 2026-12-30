@@ -4,9 +4,11 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -16,7 +18,7 @@ import urllib3
 
 from api import friendly_network_error, normalize_base
 
-APP_VERSION = "1.2.6"
+APP_VERSION = "1.2.7"
 VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 CREATE_NO_WINDOW = 0x08000000
 
@@ -125,7 +127,10 @@ def download_update(base_url: str, info: UpdateInfo,
 
 
 def apply_update(new_exe: Path) -> None:
-    """启动后台脚本：等待本进程退出、替换 exe 并重新启动。"""
+    """用新版本 exe 自身完成替换：等待旧进程退出后覆盖并重启。
+
+    不再依赖 PowerShell 脚本，避免执行策略、编码（中文路径）导致的静默失败。
+    """
     if not supported():
         raise RuntimeError("只有打包后的 exe 支持自动更新")
     current = Path(sys.executable).resolve()
@@ -136,6 +141,98 @@ def apply_update(new_exe: Path) -> None:
         probe.unlink()
     except OSError as exc:
         raise RuntimeError("当前程序目录不可写，请手动下载新版本") from exc
+    try:
+        subprocess.Popen(
+            [str(new_exe), "--apply-update", str(new_exe), str(current),
+             str(os.getpid())],
+            cwd=str(current.parent),
+            close_fds=True,
+        )
+        log_line(f"已启动更新程序，等待主程序退出：{new_exe.name}")
+        logging.info("update scheduled: %s -> %s", new_exe, current)
+        return
+    except Exception:
+        logging.exception("spawn updater failed, fallback to powershell")
+    _apply_update_powershell(current, new_exe)
+
+
+def run_update_apply() -> int:
+    """新版本 exe 以 --apply-update 启动时的入口：等待旧进程退出、覆盖并重启。"""
+    try:
+        index = sys.argv.index("--apply-update")
+        new_exe = Path(sys.argv[index + 1]).resolve()
+        old_exe = Path(sys.argv[index + 2]).resolve()
+        pid = int(sys.argv[index + 3])
+    except (ValueError, IndexError):
+        return 2
+    log_line(f"开始应用更新：{new_exe.name} -> {old_exe}")
+    _wait_for_exit(pid)
+    if _replace_file(new_exe, old_exe):
+        log_line(f"更新成功，已替换 {old_exe}")
+        result = 0
+    else:
+        log_line(f"更新失败：无法覆盖 {old_exe}，可能被占用或没有写权限")
+        result = 1
+    try:
+        subprocess.Popen([str(old_exe)], cwd=str(old_exe.parent),
+                         close_fds=True)
+    except Exception as exc:
+        log_line(f"重启失败：{exc}")
+    return result
+
+
+def _wait_for_exit(pid: int, timeout_sec: int = 180) -> None:
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        synchronize = 0x00100000
+        handle = ctypes.windll.kernel32.OpenProcess(
+            synchronize, False, pid)
+        if not handle:
+            return
+        try:
+            ctypes.windll.kernel32.WaitForSingleObject(
+                handle, timeout_sec * 1000)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    except Exception:
+        logging.exception("wait for exit failed")
+
+
+def _replace_file(new_exe: Path, old_exe: Path,
+                  timeout_sec: int = 90) -> bool:
+    deadline = time.time() + timeout_sec
+    while True:
+        try:
+            shutil.copyfile(new_exe, old_exe)
+            return True
+        except OSError:
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.5)
+
+
+def log_path() -> Path:
+    try:
+        from config import logs_dir
+        return logs_dir() / "update.log"
+    except Exception:
+        return Path(tempfile.gettempdir()) / "meeting-memory-update.log"
+
+
+def log_line(text: str) -> None:
+    try:
+        path = log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+    except OSError:
+        pass
+
+
+def _apply_update_powershell(current: Path, new_exe: Path) -> None:
+    """备选方案：新 exe 无法启动时，退回 PowerShell 脚本替换。"""
     log = Path(tempfile.gettempdir()) / "meeting-memory-update.log"
     script = (Path(tempfile.gettempdir())
               / f"meeting-memory-update-{os.getpid()}.ps1")
@@ -149,7 +246,7 @@ def apply_update(new_exe: Path) -> None:
         creationflags=CREATE_NO_WINDOW,
         close_fds=True,
     )
-    logging.info("update scheduled: %s -> %s", new_exe, current)
+    logging.info("update scheduled via powershell: %s -> %s", new_exe, current)
 
 
 def _ps(value: Path | str) -> str:

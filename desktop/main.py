@@ -247,6 +247,7 @@ class RecorderApp:
         self.root.after(200, self._tick)
         self.root.after(300, self._startup)
         self.root.after(1500, self._auto_check_update)
+        self.root.after(2500, self._check_update_log)
         self.root.after(30000, self._auto_retry_tick)
         self._show_login()
         self.scan_pending()
@@ -568,6 +569,29 @@ class RecorderApp:
             "muted": MUTED, "error": DANGER, "ok": GREEN, "warn": ORANGE,
         }.get(kind, MUTED))
 
+    def _set_status(self, text: str, kind: str = "muted") -> None:
+        """更新提示同时写给登录页和主界面，避免未登录时看不到进度。"""
+        self._set_login_status(text, kind)
+        self._set_main_status(text, kind)
+
+    def _check_update_log(self) -> None:
+        """上次自动更新失败时给出可见提示，避免“点了没反应”。"""
+        try:
+            path = updater.log_path()
+            if not path.is_file():
+                return
+            if path.stat().st_mtime < time.time() - 6 * 3600:
+                return
+            lines = path.read_text(encoding="utf-8", errors="replace").strip()
+            if not lines:
+                return
+            if "更新失败" in lines.splitlines()[-1]:
+                self._set_status(
+                    "上次自动更新未完成，请手动下载新版本（详见 logs/update.log）",
+                    "error")
+        except OSError:
+            pass
+
     # ---------- 自动更新 ----------
 
     def _update_server(self) -> str:
@@ -654,7 +678,7 @@ class RecorderApp:
         if not messagebox.askyesno(APP_TITLE, text, parent=self.root):
             return
         self.update_downloading = True
-        self._set_main_status(f"正在下载更新 v{info.version}…")
+        self._set_status(f"正在下载更新 v{info.version}…")
         self.upload_bar.set(0)
         server = self._update_server()
         threading.Thread(target=self._download_update_worker,
@@ -677,12 +701,12 @@ class RecorderApp:
         if self.closing:
             return
         self.upload_bar.set(min(max(percent, 0), 100) / 100)
-        self._set_main_status(f"正在下载更新：{percent}%")
+        self._set_status(f"正在下载更新：{percent}%")
 
     def _on_update_failed(self, message: str) -> None:
         self.update_downloading = False
         self.upload_bar.set(0)
-        self._set_main_status("更新下载失败：" + message, "error")
+        self._set_status("更新下载失败：" + message, "error")
         messagebox.showerror(APP_TITLE, "更新下载失败：" + message,
                              parent=self.root)
 
@@ -691,7 +715,7 @@ class RecorderApp:
         self.upload_bar.set(0)
         if self.recorder.active or self.uploading:
             Path(path).unlink(missing_ok=True)
-            self._set_main_status(
+            self._set_status(
                 "更新已下载，但当前正在录音或上传，请稍后重新检查更新", "warn")
             return
         if not messagebox.askyesno(
@@ -700,16 +724,17 @@ class RecorderApp:
                 "应用将关闭并重启以完成更新，是否继续？",
                 parent=self.root):
             Path(path).unlink(missing_ok=True)
-            self._set_main_status("已取消本次更新")
+            self._set_status("已取消本次更新")
             return
         try:
             updater.apply_update(Path(path))
         except Exception as exc:
             logging.exception("apply update failed")
-            self._set_main_status("更新安装失败：" + str(exc), "error")
+            self._set_status("更新安装失败：" + str(exc), "error")
             messagebox.showerror(
                 APP_TITLE,
-                "更新安装失败：" + str(exc) + "\n\n可手动下载新版本替换。",
+                "更新安装失败：" + str(exc) + "\n\n可手动下载新版本替换，"
+                "或查看 logs/update.log 了解详情。",
                 parent=self.root)
             return
         self._shutdown_app()
@@ -1589,6 +1614,9 @@ def acquire_single_instance():
 
 
 def main() -> int:
+    # 新版本 exe 以 --apply-update 启动：只做文件替换，不进入界面。
+    if "--apply-update" in sys.argv:
+        return updater.run_update_apply()
     setup_logging()
     if "--self-test" in sys.argv:
         return run_self_test()

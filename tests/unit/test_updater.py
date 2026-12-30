@@ -108,8 +108,8 @@ def test_download_update_rejects_bad_sha(monkeypatch, tmp_path):
     assert not (tmp_path / "MeetingMemoryRecorder-v1.2.1.exe.part").exists()
 
 
-def test_apply_update_writes_bom_script(monkeypatch, tmp_path):
-    """安装路径含中文时，脚本必须带 BOM，否则 PowerShell 会按 GBK 解析导致替换失败。"""
+def test_apply_update_spawns_new_exe(monkeypatch, tmp_path):
+    """优先用新版本 exe 自己完成替换，不再依赖 PowerShell。"""
     install_dir = tmp_path / "会议记忆录音端"
     install_dir.mkdir()
     current = install_dir / "MeetingMemoryRecorder.exe"
@@ -120,11 +120,35 @@ def test_apply_update_writes_bom_script(monkeypatch, tmp_path):
 
     monkeypatch.setattr(updater, "supported", lambda: True)
     monkeypatch.setattr(updater.sys, "executable", str(current))
-    monkeypatch.setattr(updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(updater, "log_line", lambda text: None)
     monkeypatch.setattr(updater.subprocess, "Popen",
                         lambda args, **kwargs: calls.append(args))
 
     updater.apply_update(new_exe)
+
+    assert calls, "应该启动新版本 exe 作为更新程序"
+    args = calls[0]
+    assert args[0] == str(new_exe)
+    assert args[1] == "--apply-update"
+    assert args[2] == str(new_exe)
+    assert args[3] == str(current)
+    assert args[4].isdigit()
+
+
+def test_powershell_fallback_script_has_bom(monkeypatch, tmp_path):
+    """兜底脚本必须带 BOM，否则中文路径下 PowerShell 会按 GBK 解析导致替换失败。"""
+    current = tmp_path / "会议记忆录音端" / "MeetingMemoryRecorder.exe"
+    current.parent.mkdir()
+    current.write_bytes(b"old")
+    new_exe = tmp_path / "MeetingMemoryRecorder-v9.9.9.exe"
+    new_exe.write_bytes(b"new")
+    calls = []
+
+    monkeypatch.setattr(updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(updater.subprocess, "Popen",
+                        lambda args, **kwargs: calls.append(args))
+
+    updater._apply_update_powershell(current, new_exe)
 
     scripts = list(tmp_path.glob("meeting-memory-update-*.ps1"))
     assert len(scripts) == 1
@@ -134,3 +158,26 @@ def test_apply_update_writes_bom_script(monkeypatch, tmp_path):
     assert str(current) in text
     assert str(new_exe) in text
     assert calls and calls[0][0] == "powershell.exe"
+
+
+def test_run_update_apply_replaces_and_restarts(monkeypatch, tmp_path):
+    old_exe = tmp_path / "会议记忆录音端" / "MeetingMemoryRecorder.exe"
+    old_exe.parent.mkdir()
+    old_exe.write_bytes(b"old")
+    new_exe = tmp_path / "MeetingMemoryRecorder-v9.9.9.exe"
+    new_exe.write_bytes(b"new-build")
+    started = []
+
+    monkeypatch.setattr(updater, "log_line", lambda text: None)
+    monkeypatch.setattr(updater, "_wait_for_exit", lambda pid: None)
+    monkeypatch.setattr(updater.sys, "argv", [
+        "MeetingMemoryRecorder.exe", "--apply-update",
+        str(new_exe), str(old_exe), "1234"])
+    monkeypatch.setattr(updater.subprocess, "Popen",
+                        lambda args, **kwargs: started.append(args))
+
+    code = updater.run_update_apply()
+
+    assert code == 0
+    assert old_exe.read_bytes() == b"new-build"
+    assert started and started[-1][0] == str(old_exe)
