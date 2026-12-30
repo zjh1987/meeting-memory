@@ -1,9 +1,6 @@
 package com.zjh.meetingmemory.net;
 
 import android.content.Context;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 
 import androidx.annotation.NonNull;
 import androidx.work.BackoffPolicy;
@@ -148,12 +145,8 @@ public class UploadWorker extends Worker {
             Notifications.loginExpired(context);
             return Result.failure();
         }
-        // 移动数据网络下内网地址不可达，有外网地址时直接切到外网，避免整段重传失败。
-        if (onCellular(context) && !prefs.fallbackBaseUrl().isEmpty()
-                && !prefs.fallbackBaseUrl().equalsIgnoreCase(
-                prefs.activeBaseUrl())) {
-            prefs.setActiveBaseUrl(prefs.fallbackBaseUrl());
-        }
+        // 上传前探测可用线路：在家用 Wi-Fi / 外网下内网地址不可达时自动切到外网。
+        ApiClient.get(context).reachableBase();
         File file = new File(item.filePath);
         if (!file.isFile() || file.length() <= 44) {
             store.setState(id, LocalRecording.FAILED, "本机录音文件不存在或不完整");
@@ -301,23 +294,6 @@ public class UploadWorker extends Worker {
     private String networkMessage(IOException error) {
         String base = ApiClient.get(getApplicationContext()).baseUrl();
         return ApiClient.friendlyError(error) + "（" + base + "）";
-    }
-
-    private boolean onCellular(Context context) {
-        try {
-            ConnectivityManager manager = (ConnectivityManager)
-                    context.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (manager == null) {
-                return false;
-            }
-            Network network = manager.getActiveNetwork();
-            NetworkCapabilities caps = manager.getNetworkCapabilities(network);
-            return caps != null
-                    && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
-        } catch (Exception ignored) {
-            return false;
-        }
     }
 
     private void updateProgress(long id, String title, int percent) {

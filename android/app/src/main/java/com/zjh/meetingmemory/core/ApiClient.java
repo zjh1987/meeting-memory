@@ -566,23 +566,55 @@ public final class ApiClient {
         return fallback;
     }
 
+    /** 上传前先确认哪条线路可达：内网不通时自动切到外网地址。 */
+    public String reachableBase() {
+        String active = prefs.activeBaseUrl();
+        if (reachable(active)) {
+            return active;
+        }
+        String alternate = prefs.alternateBaseUrl();
+        if (!alternate.isEmpty() && reachable(alternate)) {
+            prefs.setActiveBaseUrl(alternate);
+            return alternate;
+        }
+        return active;
+    }
+
+    private boolean reachable(String base) {
+        HttpUrl url = HttpUrl.parse(base + "/healthz");
+        if (url == null) {
+            return false;
+        }
+        OkHttpClient probe = client.newBuilder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .build();
+        Request request = new Request.Builder().url(url).get().build();
+        try (Response response = probe.newCall(request).execute()) {
+            return response.isSuccessful();
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
     public static String friendlyError(Exception error) {
         String message = error.getMessage() == null ? "" : error.getMessage();
+        String lower = message.toLowerCase();
         if (error instanceof java.net.UnknownHostException
-                || message.contains("Unable to resolve host")) {
+                || lower.contains("unable to resolve host")) {
             return "找不到服务器域名，请检查地址拼写或当前网络是否能解析该域名。";
         }
         if (error instanceof javax.net.ssl.SSLHandshakeException
-                || message.contains("Trust anchor")
-                || message.contains("SSLHandshake")) {
+                || lower.contains("trust anchor")
+                || lower.contains("sslhandshake")) {
             return "证书校验失败。若服务器使用自签 HTTPS，请在登录页勾选“信任自签证书”。";
         }
-        if (message.contains("Failed to connect") || message.contains("ConnectException")
-                || message.contains("timeout") || message.contains("timed out")) {
+        if (lower.contains("failed to connect") || lower.contains("connectexception")
+                || lower.contains("timeout") || lower.contains("timed out")) {
             return "无法连接服务器，请检查地址、端口与网络。";
         }
-        if (message.contains("ENETUNREACH") || message.contains("Network is unreachable")) {
-            return "当前网络不可达，请连接与服务器相同的 Wi-Fi。";
+        if (lower.contains("enetunreach") || lower.contains("network is unreachable")) {
+            return "当前网络不可达，请检查网络或改用外网地址。";
         }
         return message.isEmpty() ? "网络请求失败" : message;
     }
