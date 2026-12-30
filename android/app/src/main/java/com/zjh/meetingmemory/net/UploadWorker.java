@@ -124,50 +124,122 @@ public class UploadWorker extends Worker {
         store.setUploading(id);
         Notifications.uploadProgress(context, id, item.title, 0);
 
+        // 大文件走分片上传：Cloudflare 等网关限制单次请求体 100 MB，
+        // 整文件上传会卡在 100% 后被网关拒绝。
+        if (ApiClient.shouldChunk(file.length())) {
+            return uploadChunked(context, store, item, file);
+        }
+
         try (Response response = ApiClient.get(context).uploadSync(
                 file, item.title, item.project, item.templateKey,
                 recordedAt(item.startedAt), percent -> {
                     updateProgress(id, item.title, percent);
                 })) {
-            String body = response.body() == null ? "" : response.body().string();
-            if (response.isSuccessful()) {
-                String uid = "";
-                try {
-                    uid = new JSONObject(body).optString("uid", "");
-                } catch (Exception ignored) {
-                }
-                if (uid.isEmpty()) {
-                    return retryOrGiveUp(store, id, item.title,
-                            "服务器未返回会议编号");
-                }
-                store.setUploaded(id, uid);
-                Notifications.uploadFinished(context, id, item.title, true,
-                        "", uid);
-                StatusPollWorker.enqueue(context, id, uid);
-                return Result.success();
-            }
-
-            int code = response.code();
-            String message = ApiClient.errorMessage(body,
-                    "上传失败（HTTP " + code + "）");
-            if (code == 401) {
-                store.setState(id, LocalRecording.AUTH, "登录已过期，请重新登录");
-                Notifications.loginExpired(context);
-                Notifications.uploadFinished(context, id, item.title, false,
-                        "登录已过期，登录后会自动继续上传", "");
-                return Result.failure();
-            }
-            if (code == 400 || code == 413 || code == 415 || code == 422) {
-                store.setState(id, LocalRecording.FAILED, message);
-                Notifications.uploadFinished(context, id, item.title, false,
-                        message, "");
-                return Result.failure();
-            }
-            return retryOrGiveUp(store, id, item.title, message);
+            return handleResponse(context, store, item, response);
         } catch (IOException e) {
             return retryOrGiveUp(store, id, item.title,
                     ApiClient.friendlyError(e));
         }
+    }
+
+    private Result uploadChunked(Context context, LocalStore store,
+                                 LocalRecording item, File file) {
+        long size = Math.max(file.length(), 1);
+        int total = ApiClient.chunkCount(size);
+        String uploadId = java.util.UUID.randomUUID().toString();
+        long uploaded = 0;
+        for (int index = 0; index < total; index++) {
+            long offset = (long) index * ApiClient.CHUNK_SIZE;
+            long length = Math.min(ApiClient.CHUNK_SIZE, size - offset);
+            long base = uploaded;
+            boolean done = false;
+            String lastError = "";
+            for (int attempt = 0; attempt < 3 && !done; attempt++) {
+                try (Response response = ApiClient.get(context).uploadChunkSync(
+                        file, offset, length, uploadId, index, total,
+                        file.getName(), percent -> {
+                            long sent = base + length * percent / 100;
+                            updateProgress(item.id, item.title,
+                                    (int) (sent * 100 / size));
+                        })) {
+                    if (response.isSuccessful()) {
+                        done = true;
+                        break;
+                    }
+                    int code = response.code();
+                    String body = response.body() == null
+                            ? "" : response.body().string();
+                    if (code == 401) {
+                        store.setState(item.id, LocalRecording.AUTH,
+                                "登录已过期，请重新登录");
+                        Notifications.loginExpired(context);
+                        Notifications.uploadFinished(context, item.id,
+                                item.title, false,
+                                "登录已过期，登录后会自动继续上传", "");
+                        return Result.failure();
+                    }
+                    lastError = ApiClient.errorMessage(body,
+                            "分片上传失败（HTTP " + code + "）");
+                } catch (IOException e) {
+                    lastError = ApiClient.friendlyError(e);
+                }
+            }
+            if (!done) {
+                return retryOrGiveUp(store, item.id, item.title,
+                        lastError.isEmpty() ? "分片上传失败" : lastError);
+            }
+            uploaded += length;
+            updateProgress(item.id, item.title, (int) (uploaded * 100 / size));
+        }
+        try (Response response = ApiClient.get(context).completeUploadSync(
+                uploadId, total, file.getName(), item.title, item.project,
+                item.templateKey, recordedAt(item.startedAt))) {
+            return handleResponse(context, store, item, response);
+        } catch (IOException e) {
+            return retryOrGiveUp(store, item.id, item.title,
+                    ApiClient.friendlyError(e));
+        }
+    }
+
+    private Result handleResponse(Context context, LocalStore store,
+                                  LocalRecording item, Response response)
+            throws IOException {
+        long id = item.id;
+        String body = response.body() == null ? "" : response.body().string();
+        if (response.isSuccessful()) {
+            String uid = "";
+            try {
+                uid = new JSONObject(body).optString("uid", "");
+            } catch (Exception ignored) {
+            }
+            if (uid.isEmpty()) {
+                return retryOrGiveUp(store, id, item.title,
+                        "服务器未返回会议编号");
+            }
+            store.setUploaded(id, uid);
+            Notifications.uploadFinished(context, id, item.title, true,
+                    "", uid);
+            StatusPollWorker.enqueue(context, id, uid);
+            return Result.success();
+        }
+
+        int code = response.code();
+        String message = ApiClient.errorMessage(body,
+                "上传失败（HTTP " + code + "）");
+        if (code == 401) {
+            store.setState(id, LocalRecording.AUTH, "登录已过期，请重新登录");
+            Notifications.loginExpired(context);
+            Notifications.uploadFinished(context, id, item.title, false,
+                    "登录已过期，登录后会自动继续上传", "");
+            return Result.failure();
+        }
+        if (code == 400 || code == 413 || code == 415 || code == 422) {
+            store.setState(id, LocalRecording.FAILED, message);
+            Notifications.uploadFinished(context, id, item.title, false,
+                    message, "");
+            return Result.failure();
+        }
+        return retryOrGiveUp(store, id, item.title, message);
     }
 
     private Result retryOrGiveUp(LocalStore store, long id, String title,

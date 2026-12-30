@@ -166,3 +166,86 @@ def test_projects_endpoint(cfg):
         assert "未归类" in names
     finally:
         client.__exit__(None, None, None)
+
+
+def test_chunked_upload_creates_meeting(cfg):
+    client = _client(cfg)
+    upload_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    parts = [b"chunk-one-", b"chunk-two-", b"chunk-three"]
+    try:
+        for index, payload in enumerate(parts):
+            resp = client.post(
+                "/api/meetings/chunk",
+                files={"file": ("blob", payload, "application/octet-stream")},
+                data={"upload_id": upload_id, "index": index,
+                      "total": len(parts), "filename": "长会议.wav"},
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["received"] == len(payload)
+
+        done = client.post(
+            "/api/meetings/complete",
+            data={"upload_id": upload_id, "total": len(parts),
+                  "filename": "长会议.wav", "title": "分片会议",
+                  "project_name": "项目A",
+                  "recorded_at": "2026-12-30 10:00:00"},
+        )
+        assert done.status_code == 200, done.text
+        uid = done.json()["uid"]
+
+        conn = db.connect(cfg.db_path)
+        try:
+            meeting = meeting_repo.get_by_uid(conn, uid)
+        finally:
+            conn.close()
+        assert meeting["title"] == "分片会议"
+        audio = cfg.inbox_dir / meeting["audio_filename"]
+        assert audio.read_bytes() == b"".join(parts)
+        assert not (cfg.inbox_dir / ".chunks" / upload_id).exists()
+        assert not list(cfg.inbox_dir.glob("*.part"))
+        assert not list(cfg.inbox_dir.glob(".merge-*"))
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_chunked_upload_requires_all_parts(cfg):
+    client = _client(cfg)
+    upload_id = "1f8fad5b-d9cb-469f-a165-70867728950e"
+    try:
+        client.post(
+            "/api/meetings/chunk",
+            files={"file": ("blob", b"only-one", "application/octet-stream")},
+            data={"upload_id": upload_id, "index": 0, "total": 2,
+                  "filename": "a.wav"},
+        )
+        resp = client.post(
+            "/api/meetings/complete",
+            data={"upload_id": upload_id, "total": 2, "filename": "a.wav",
+                  "project_name": "项目A"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "upload_incomplete"
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_chunked_upload_validates_id_and_index(cfg):
+    client = _client(cfg)
+    try:
+        bad_id = client.post(
+            "/api/meetings/chunk",
+            files={"file": ("blob", b"x", "application/octet-stream")},
+            data={"upload_id": "../evil", "index": 0, "total": 1,
+                  "filename": "a.wav"},
+        )
+        assert bad_id.status_code == 400
+        bad_index = client.post(
+            "/api/meetings/chunk",
+            files={"file": ("blob", b"x", "application/octet-stream")},
+            data={"upload_id": "2f8fad5b-d9cb-469f-a165-70867728950e",
+                  "index": 3, "total": 2, "filename": "a.wav"},
+        )
+        assert bad_index.status_code == 400
+        assert not list(cfg.inbox_dir.iterdir())
+    finally:
+        client.__exit__(None, None, None)

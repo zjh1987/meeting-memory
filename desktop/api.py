@@ -2,6 +2,7 @@
 
 import os
 import re
+import uuid
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
@@ -216,10 +217,16 @@ class ApiClient:
     def passage(self) -> dict:
         return self._get("/api/speakers/passage")
 
+    CHUNK_SIZE = 4 * 1024 * 1024
+    CHUNK_THRESHOLD = 32 * 1024 * 1024
+
     def upload(self, path: str, fields: dict,
                progress: Callable[[int], None] | None = None) -> dict:
+        total = os.path.getsize(path)
+        if total > self.CHUNK_THRESHOLD:
+            return self._upload_chunked(path, fields, progress, total)
+
         def attempt() -> requests.Response:
-            total = os.path.getsize(path)
             reader = _ProgressReader(path, total, progress)
             try:
                 return self.session.post(
@@ -232,17 +239,80 @@ class ApiClient:
             finally:
                 reader.close()
 
+        response = self._send(attempt)
+        return self._upload_result(response)
+
+    def _upload_chunked(self, path: str, fields: dict,
+                        progress: Callable[[int], None] | None,
+                        total: int) -> dict:
+        """大文件分片上传：网关（如 Cloudflare）限制单次请求体 100 MB。"""
+        upload_id = str(uuid.uuid4())
+        count = (total + self.CHUNK_SIZE - 1) // self.CHUNK_SIZE
+        filename = os.path.basename(path)
+        sent = 0
+        with open(path, "rb") as handle:
+            for index in range(count):
+                data = handle.read(self.CHUNK_SIZE)
+                if not data:
+                    break
+                form = {"upload_id": upload_id, "index": index,
+                        "total": count, "filename": filename}
+
+                def attempt(payload=data, meta=form) -> requests.Response:
+                    return self.session.post(
+                        self.active + "/api/meetings/chunk",
+                        data={k: str(v) for k, v in meta.items()},
+                        files={"file": (filename, payload,
+                                        "application/octet-stream")},
+                        timeout=(10, 300),
+                    )
+
+                last_error = None
+                for _ in range(3):
+                    try:
+                        response = self._send(attempt)
+                    except ApiError as exc:
+                        last_error = exc
+                        continue
+                    if response.status_code == 401:
+                        raise ApiError("登录已过期，请重新登录", 401)
+                    if response.status_code < 400:
+                        break
+                    last_error = ApiError(self._error_message(response),
+                                          response.status_code)
+                else:
+                    raise last_error or ApiError("分片上传失败")
+                sent += len(data)
+                if progress:
+                    progress(min(int(sent * 100 / max(total, 1)), 99))
+
+        def complete() -> requests.Response:
+            body = {key: str(value) for key, value in fields.items()}
+            body.update({"upload_id": upload_id, "total": count,
+                         "filename": filename})
+            return self.session.post(self.active + "/api/meetings/complete",
+                                     data=body, timeout=(10, 600))
+
+        response = self._send(complete)
+        if progress:
+            progress(100)
+        return self._upload_result(response)
+
+    def _send(self, attempt) -> requests.Response:
         try:
-            response = attempt()
+            return attempt()
         except requests.RequestException as exc:
             alternate = self._alternate()
             if not alternate:
                 raise ApiError(friendly_network_error(exc)) from exc
             self.active = alternate
             try:
-                response = attempt()
+                return attempt()
             except requests.RequestException as retry_exc:
-                raise ApiError(friendly_network_error(retry_exc)) from retry_exc
+                raise ApiError(
+                    friendly_network_error(retry_exc)) from retry_exc
+
+    def _upload_result(self, response: requests.Response) -> dict:
         if response.status_code == 401:
             raise ApiError("登录已过期，请重新登录", 401)
         if response.status_code >= 400:

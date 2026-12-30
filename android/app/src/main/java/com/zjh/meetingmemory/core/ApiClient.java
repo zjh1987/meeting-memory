@@ -260,6 +260,62 @@ public final class ApiClient {
         return executeWithFailover(request);
     }
 
+    /** 单次请求体上限（Cloudflare 等网关限制 100 MB），超过则分片上传。 */
+    public static final long CHUNK_SIZE = 4L * 1024 * 1024;
+    public static final long CHUNK_THRESHOLD = 32L * 1024 * 1024;
+
+    public static boolean shouldChunk(long size) {
+        return size > CHUNK_THRESHOLD;
+    }
+
+    public static int chunkCount(long size) {
+        return (int) ((size + CHUNK_SIZE - 1) / CHUNK_SIZE);
+    }
+
+    /** 上传一个分片；offset/length 指定文件区间，避免整文件读入内存。 */
+    public Response uploadChunkSync(File file, long offset, long length,
+                                    String uploadId, int index, int total,
+                                    String filename,
+                                    ProgressListener listener) throws IOException {
+        HttpUrl url = HttpUrl.parse(baseUrl() + "/api/meetings/chunk");
+        if (url == null) {
+            throw new IOException("服务器地址无效");
+        }
+        RequestBody chunk = new RangeRequestBody(file, offset, length, listener);
+        MultipartBody body = new MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("upload_id", uploadId)
+                .addFormDataPart("index", String.valueOf(index))
+                .addFormDataPart("total", String.valueOf(total))
+                .addFormDataPart("filename", filename)
+                .addFormDataPart("file", filename, chunk)
+                .build();
+        Request request = new Request.Builder().url(url).post(body).build();
+        return executeWithFailover(request);
+    }
+
+    public Response completeUploadSync(String uploadId, int total,
+                                       String filename, String title,
+                                       String project, String templateKey,
+                                       String recordedAt) throws IOException {
+        HttpUrl url = HttpUrl.parse(baseUrl() + "/api/meetings/complete");
+        if (url == null) {
+            throw new IOException("服务器地址无效");
+        }
+        FormBody.Builder form = new FormBody.Builder()
+                .add("upload_id", uploadId)
+                .add("total", String.valueOf(total))
+                .add("filename", filename)
+                .add("title", title)
+                .add("project_name", project)
+                .add("template_key", templateKey);
+        if (recordedAt != null && !recordedAt.isEmpty()) {
+            form.add("recorded_at", recordedAt);
+        }
+        Request request = new Request.Builder().url(url).post(form.build()).build();
+        return executeWithFailover(request);
+    }
+
     public static TestResult testConnection(Context context, String baseUrl,
                                             boolean trustAll) {
         TestResult result = new TestResult();
@@ -619,6 +675,64 @@ public final class ApiClient {
                     uploaded += read;
                     if (listener != null) {
                         int percent = (int) (uploaded * 100 / total);
+                        if (percent - lastPercent >= 3) {
+                            lastPercent = percent;
+                            listener.onProgress(Math.min(percent, 100));
+                        }
+                    }
+                }
+            }
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+        }
+    }
+
+    /** 只读取文件指定区间的一段，用于分片上传。 */
+    private static final class RangeRequestBody extends RequestBody {
+        private final File file;
+        private final long offset;
+        private final long length;
+        private final ProgressListener listener;
+
+        RangeRequestBody(File file, long offset, long length,
+                         ProgressListener listener) {
+            this.file = file;
+            this.offset = offset;
+            this.length = length;
+            this.listener = listener;
+        }
+
+        @Override
+        public MediaType contentType() {
+            return MediaType.parse("application/octet-stream");
+        }
+
+        @Override
+        public long contentLength() {
+            return length;
+        }
+
+        @Override
+        public void writeTo(@NonNull BufferedSink sink) throws IOException {
+            try (java.io.RandomAccessFile source =
+                         new java.io.RandomAccessFile(file, "r")) {
+                source.seek(offset);
+                byte[] buffer = new byte[64 * 1024];
+                long remaining = length;
+                long sent = 0;
+                int lastPercent = -10;
+                while (remaining > 0) {
+                    int want = (int) Math.min(buffer.length, remaining);
+                    int read = source.read(buffer, 0, want);
+                    if (read <= 0) {
+                        throw new IOException("读取录音文件失败");
+                    }
+                    sink.write(buffer, 0, read);
+                    sent += read;
+                    remaining -= read;
+                    if (listener != null) {
+                        int percent = (int) (sent * 100 / Math.max(length, 1));
                         if (percent - lastPercent >= 3) {
                             lastPercent = percent;
                             listener.onProgress(Math.min(percent, 100));
